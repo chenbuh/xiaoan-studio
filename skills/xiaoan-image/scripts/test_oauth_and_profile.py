@@ -347,7 +347,7 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.mock_newapi.server_close()
         self._tmp.cleanup()
 
-    def _run_oauth_flow(self, browser: _BrowserSession, newapi_uid: str, action: str = "login") -> tuple[int, str]:
+    def _start_oauth_consent(self, browser: _BrowserSession, newapi_uid: str, action: str = "login") -> tuple[str, str]:
         browser.set_cookie("127.0.0.1", "mock_newapi_uid", newapi_uid)
         st, _, hdrs = browser.req("GET", f"{self.studio_url}/api/auth/oauth/start?action={action}")
         self.assertEqual(st, 302)
@@ -360,17 +360,25 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         html_text = body.decode("utf-8")
         m_nonce = re.search(r'name="nonce"\s+value="([^"]+)"', html_text)
         self.assertIsNotNone(m_nonce)
-        nonce = m_nonce.group(1)
+        return m_nonce.group(1), html_text
+
+    def _approve_oauth_consent(
+        self,
+        browser: _BrowserSession,
+        nonce: str,
+        newapi_uid: str,
+        *,
+        include_panel_token: bool = True,
+    ) -> tuple[int, str]:
+        form_body = {"nonce": nonce, "decision": "approve"}
+        if include_panel_token:
+            form_body["panel_access_token"] = self.mock_newapi.users[newapi_uid]["panel_token"]
 
         # Approve consent -> redirect back with code & state
         st, _, hdrs2 = browser.req(
             "POST",
             f"{self.idp_url}/oauth2/authorize",
-            form_body={
-                "nonce": nonce,
-                "decision": "approve",
-                "panel_access_token": self.mock_newapi.users[newapi_uid]["panel_token"],
-            },
+            form_body=form_body,
         )
         self.assertEqual(st, 302)
         cb_url = hdrs2["location"]
@@ -378,6 +386,169 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         # Studio callback exchanges code + PKCE, issues session & redirects to #/create or #/profile
         st, _, hdrs3 = browser.req("GET", cb_url)
         return st, hdrs3.get("location", "")
+
+    def _run_oauth_flow(
+        self,
+        browser: _BrowserSession,
+        newapi_uid: str,
+        action: str = "login",
+        *,
+        include_panel_token: bool = True,
+    ) -> tuple[int, str]:
+        nonce, _ = self._start_oauth_consent(browser, newapi_uid, action)
+        return self._approve_oauth_consent(
+            browser,
+            nonce,
+            newapi_uid,
+            include_panel_token=include_panel_token,
+        )
+
+    def test_scoped_panel_token_is_reused_only_for_its_main_site_account(self) -> None:
+        admin = _BrowserSession()
+        st, _ = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
+            "username": "admin_main",
+            "password": "AdminMainPass#2026",
+        })
+        self.assertEqual(st, 201)
+        st, _ = admin.json_req("POST", f"{self.studio_url}/api/admin/oauth-config", {
+            "oauth_enabled": True,
+            "oauth_provider_name": "小安主站",
+            "oauth_base_url": f"{self.idp_url}/oauth2",
+            "oauth_client_id": self.client_id,
+            "oauth_client_secret": self.client_secret,
+            "oauth_scopes": "profile quota tokens",
+            "oauth_auto_register": True,
+            "oauth_allow_token_sync": True,
+        })
+        self.assertEqual(st, 200)
+
+        alice = _BrowserSession()
+        nonce, first_page = self._start_oauth_consent(alice, "101")
+        self.assertRegex(first_page, r'name="panel_access_token"[^>]*required')
+        self.assertIn('<details id="xa-panel-token-details" open>', first_page)
+        self.assertIn("个人 → 安全与访问 → 访问令牌", first_page)
+        st, first_location = self._approve_oauth_consent(alice, nonce, "101")
+        self.assertEqual(st, 302)
+        self.assertNotIn("oauth_error=", first_location)
+
+        conn = sqlite3.connect(self.idp_store.db_path)
+        try:
+            row = conn.execute(
+                "SELECT token_enc FROM panel_access_tokens WHERE client_id=? AND newapi_user_id=?",
+                (self.client_id, "101"),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        self.assertTrue(row[0].startswith("v1:"))
+        self.assertNotIn(self.mock_newapi.users["101"]["panel_token"], row[0])
+
+        # Simulate an installation upgraded from the previous release: only the
+        # old OAuth credential row remains, with its PAT encrypted under the old AAD.
+        conn = sqlite3.connect(self.idp_store.db_path)
+        try:
+            legacy = conn.execute(
+                "SELECT newapi_token_enc FROM oauth_tokens WHERE client_id=? AND newapi_user_id=? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (self.client_id, "101"),
+            ).fetchone()
+            self.assertIsNotNone(legacy)
+            self.assertTrue(legacy[0].startswith("v1:"))
+            self.assertNotIn(self.mock_newapi.users["101"]["panel_token"], legacy[0])
+            conn.execute(
+                "DELETE FROM panel_access_tokens WHERE client_id=? AND newapi_user_id=?",
+                (self.client_id, "101"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Reloading the SQLite-backed store models an IdP container restart.
+        self.idp.store = OAuthIdPStore(self.root / "idp_data")
+
+        status, raw, _ = alice.req(
+            "POST",
+            f"{self.idp_url}/oauth2/panel-token/status",
+            form_body={"access_token": self.mock_newapi.users["101"]["session_jwt"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(raw.decode("utf-8"))["bound"])
+
+        # The old encrypted OAuth credential should migrate on first return without a re-entry.
+        nonce, returning_page = self._start_oauth_consent(alice, "101")
+        self.assertNotRegex(returning_page, r'name="panel_access_token"[^>]*required')
+        st, returning_location = self._approve_oauth_consent(
+            alice,
+            nonce,
+            "101",
+            include_panel_token=False,
+        )
+        self.assertEqual(st, 302)
+        self.assertNotIn("oauth_error=", returning_location)
+        self.assertIn('<details id="xa-panel-token-details">', returning_page)
+        self.assertIn("更换令牌", returning_page)
+        self.assertIn("无需重复填写", returning_page)
+        self.assertNotIn(self.mock_newapi.users["101"]["panel_token"], returning_page)
+
+        conn = sqlite3.connect(self.idp_store.db_path)
+        try:
+            migrated = conn.execute(
+                "SELECT token_enc FROM panel_access_tokens WHERE client_id=? AND newapi_user_id=?",
+                (self.client_id, "101"),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(migrated)
+        self.assertTrue(migrated[0].startswith("v1:"))
+        self.assertNotIn(self.mock_newapi.users["101"]["panel_token"], migrated[0])
+
+        # A revoked PAT is not silently accepted; the saved binding can be replaced.
+        self.mock_newapi.users["101"]["panel_token"] = "nap_panel_token_alice_rotated_101"
+        nonce, returning_page = self._start_oauth_consent(alice, "101")
+        self.assertNotRegex(returning_page, r'name="panel_access_token"[^>]*required')
+        st, returning_location = self._approve_oauth_consent(
+            alice,
+            nonce,
+            "101",
+            include_panel_token=False,
+        )
+        self.assertEqual(st, 302)
+        self.assertIn("oauth_error=", returning_location)
+
+        nonce, replacement_page = self._start_oauth_consent(alice, "101")
+        self.assertNotRegex(replacement_page, r'name="panel_access_token"[^>]*required')
+        st, replacement_location = self._approve_oauth_consent(alice, nonce, "101")
+        self.assertEqual(st, 302)
+        self.assertNotIn("oauth_error=", replacement_location)
+
+        # Once replaced, the same-account PAT is reused on later logins without being resubmitted.
+        nonce, returning_page = self._start_oauth_consent(alice, "101")
+        self.assertNotRegex(returning_page, r'name="panel_access_token"[^>]*required')
+        st, returning_location = self._approve_oauth_consent(
+            alice,
+            nonce,
+            "101",
+            include_panel_token=False,
+        )
+        self.assertEqual(st, 302)
+        self.assertNotIn("oauth_error=", returning_location)
+        self.assertIn('<details id="xa-panel-token-details">', returning_page)
+        self.assertIn("更换令牌", returning_page)
+        self.assertIn("无需重复填写", returning_page)
+        self.assertNotIn(self.mock_newapi.users["101"]["panel_token"], returning_page)
+
+        # Stored PATs must never be reused across New API accounts.
+        bob = _BrowserSession()
+        status, raw, _ = bob.req(
+            "POST",
+            f"{self.idp_url}/oauth2/panel-token/status",
+            form_body={"access_token": self.mock_newapi.users["202"]["session_jwt"]},
+        )
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(raw.decode("utf-8"))["bound"])
+        st, bob_location = self._run_oauth_flow(bob, "202", include_panel_token=False)
+        self.assertEqual(st, 302)
+        self.assertIn("oauth_error=", bob_location)
 
     def test_oauth_login_quota_token_import_profile_and_isolation(self) -> None:
         # 1. Admin initializes studio and configures OAuth provider
@@ -546,6 +717,7 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("javascript", js_hdrs.get("content-type", ""))
         self.assertIn(b"/api/user/auth/refresh", js_bytes)
+        self.assertIn(b"/oauth2/panel-token/status", js_bytes)
 
         # Even without main-site cookies on /oauth2/authorize, IdP renders 200 bridge page (never 302 /login 404)
         st, _, hdrs = alice.req("GET", f"{self.studio_url}/api/auth/oauth/start?action=login")

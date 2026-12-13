@@ -24,6 +24,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
+from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -137,6 +138,13 @@ class OAuthIdPStore:
                     refresh_expires_at REAL NOT NULL,
                     created_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS panel_access_tokens (
+                    client_id TEXT NOT NULL,
+                    newapi_user_id TEXT NOT NULL,
+                    token_enc TEXT NOT NULL,
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(client_id, newapi_user_id)
+                );
                 """
             )
 
@@ -165,6 +173,63 @@ class OAuthIdPStore:
             raise ValueError("corrupted token envelope")
         dek = self._derive_dek(raw[:16], aad)
         return AESGCM(dek).decrypt(raw[16:28], raw[28:], aad.encode("utf-8")).decode("utf-8")
+
+    @staticmethod
+    def _panel_token_aad(client_id: str, newapi_user_id: str) -> str:
+        return f"panel:{client_id}:{newapi_user_id}"
+
+    def has_panel_access_token(self, client_id: str, newapi_user_id: str) -> bool:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM panel_access_tokens WHERE client_id=? AND newapi_user_id=?",
+                (str(client_id), str(newapi_user_id)),
+            ).fetchone()
+            if not row:
+                # Previous releases kept the PAT encrypted only alongside issued OAuth tokens.
+                row = conn.execute(
+                    "SELECT 1 FROM oauth_tokens WHERE client_id=? AND newapi_user_id=? LIMIT 1",
+                    (str(client_id), str(newapi_user_id)),
+                ).fetchone()
+        return row is not None
+
+    def get_panel_access_token(self, client_id: str, newapi_user_id: str) -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT token_enc FROM panel_access_tokens WHERE client_id=? AND newapi_user_id=?",
+                (str(client_id), str(newapi_user_id)),
+            ).fetchone()
+            legacy = False
+            if not row:
+                row = conn.execute(
+                    "SELECT newapi_token_enc AS token_enc FROM oauth_tokens "
+                    "WHERE client_id=? AND newapi_user_id=? ORDER BY created_at DESC LIMIT 1",
+                    (str(client_id), str(newapi_user_id)),
+                ).fetchone()
+                legacy = row is not None
+        if not row:
+            return ""
+        try:
+            return self.decrypt_token(
+                row["token_enc"],
+                f"tok:{newapi_user_id}" if legacy else self._panel_token_aad(client_id, newapi_user_id),
+            )
+        except (InvalidTag, ValueError):
+            return ""
+
+    def save_panel_access_token(self, client_id: str, newapi_user_id: str, raw_token: str) -> None:
+        token = _clean(raw_token)
+        if not token:
+            raise ValueError("panel access token is required")
+        uid = str(newapi_user_id)
+        client = str(client_id)
+        encrypted = self.encrypt_token(token, self._panel_token_aad(client, uid))
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO panel_access_tokens(client_id, newapi_user_id, token_enc, updated_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(client_id, newapi_user_id) DO UPDATE SET "
+                "token_enc=excluded.token_enc, updated_at=excluded.updated_at",
+                (client, uid, encrypted, time.time()),
+            )
 
     def issue_consent_nonce(self, client_id: str, newapi_uid: str, query_payload: dict[str, Any]) -> str:
         raw = secrets.token_urlsafe(24)
@@ -593,6 +658,8 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
   var consentEl = document.getElementById('xa-consent');
   var userLabelEl = document.getElementById('xa-user-label');
   var tokenInput = document.getElementById('xa-access-token');
+  var panelTokenInput = document.getElementById('xa-panel-token');
+  var panelTokenStatusEl = document.getElementById('xa-panel-token-status');
   var approveBtn = document.getElementById('xa-approve-btn');
   var retryBtn = document.getElementById('xa-retry-btn');
   var errMsgEl = document.getElementById('xa-login-hint');
@@ -605,6 +672,39 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
     consentEl.classList.toggle('hidden', state !== 'authed');
     if (errMsgEl && msg) {
       errMsgEl.textContent = msg;
+    }
+  }
+
+  async function checkPanelTokenBinding(accessToken) {
+    var details = document.getElementById('xa-panel-token-details');
+    var summary = document.getElementById('xa-panel-token-summary');
+    if (!panelTokenInput || !panelTokenStatusEl || !details || !summary) return;
+    var bound = null;
+    try {
+      var bindingRes = await fetch('/oauth2/panel-token/status', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Accept': 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'
+        },
+        body: new URLSearchParams({ access_token: accessToken }).toString()
+      });
+      if (bindingRes.ok) {
+        var bindingData = await bindingRes.json();
+        if (bindingData && typeof bindingData.bound === 'boolean') bound = bindingData.bound;
+      }
+    } catch (_) {
+      // A failed status check is not proof of a missing PAT. Approval still validates it.
+    }
+    panelTokenInput.required = bound === false;
+    details.open = bound === false;
+    if (bound === true) {
+      panelTokenStatusEl.textContent = panelTokenStatusEl.dataset.saved;
+      summary.textContent = '更换令牌';
+    } else if (bound === null) {
+      panelTokenStatusEl.textContent = '暂时无法确认令牌状态。已绑定可直接授权，首次使用请展开填写。';
+      summary.textContent = '填写或更换令牌';
     }
   }
 
@@ -632,6 +732,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         var uid = String(u.id || '');
         userLabelEl.textContent = uid ? (name + ' (UID: ' + uid + ')') : name;
         tokenInput.value = String(bundle.access_token);
+        await checkPanelTokenBinding(tokenInput.value);
         approveBtn.disabled = false;
         authed = true;
         showState('authed');
@@ -666,6 +767,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         scopes: list[str],
         nonce: str,
         user: dict[str, Any] | None = None,
+        panel_token_bound: bool = False,
     ) -> str:
         preauthed = user is not None
         uname = html.escape(_clean(user.get("display_name")) or _clean(user.get("username")) or "用户") if user else ""
@@ -686,6 +788,14 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         loading_cls = "hidden" if preauthed else ""
         consent_cls = "" if preauthed else "hidden"
         script_tag = "" if preauthed else '<script src="/oauth2/authorize.js" defer></script>'
+        panel_token_required = "" if panel_token_bound else "required"
+        panel_details_open = "" if panel_token_bound else " open"
+        panel_summary = "更换令牌" if panel_token_bound else "填写个人访问令牌"
+        saved_status = "此主站账号已保存个人访问令牌，无需重复填写。点击「同意授权并登录」即可。"
+        panel_token_status = (
+            saved_status if panel_token_bound
+            else "首次授权请填写个人访问令牌。验证通过后将按账号加密保存，后续登录可直接授权。"
+        )
         return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -700,7 +810,9 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
   .acct {{ padding:10px 12px; border-radius:10px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.28); font-size:13px; margin-bottom:16px; }}
   .warn {{ padding:12px 14px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.3); font-size:13px; color:#fde68a; line-height:1.55; margin-bottom:16px; }}
   .token-box {{ margin:0 0 18px; padding:12px; border-radius:10px; background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.2); }}
-  .token-box label {{ display:block; margin:0 0 8px; font-size:13px; font-weight:600; }}
+  .token-box summary {{ cursor:pointer; color:#7dd3fc; font-size:13px; font-weight:600; }}
+  .token-box details[open] summary {{ margin-bottom:10px; }}
+  .token-box label {{ display:block; margin:10px 0 8px; font-size:13px; font-weight:600; }}
   .token-box p {{ margin:0 0 10px; color:#94a3b8; font-size:12px; line-height:1.55; }}
   .token-help {{ margin:0 0 8px; color:#cbd5e1; font-size:12px; line-height:1.6; }}
   .token-help-link {{ display:inline-block; color:#7dd3fc; font-size:12px; line-height:1.6; text-decoration:none; }}
@@ -745,12 +857,15 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         <input type="hidden" name="nonce" value="{escaped_nonce}" />
         <input type="hidden" id="xa-access-token" name="access_token" value="" />
         <div class="token-box" style="flex-basis:100%">
-          <label for="xa-panel-token">小安专用个人访问令牌</label>
-          <p>为启用实时额度和 API Key 同步，请先在主站“个人访问令牌”中创建专用令牌，仅授予 <code>profile:read</code>、<code>api_key:read</code>、<code>api_key:reveal</code>。建议设置有效期；令牌只提交到本授权服务，并加密保存在服务端。不要粘贴主站密码或普通 API Key。</p>
-          <p class="token-help">获取方法：点击下方“打开主站”，登录上方显示的同一个主站账号；进入「个人 → 安全与访问 → 访问令牌」，点击「创建访问令牌」。令牌必须属于上方显示的账号，否则绑定会被拒绝。</p>
-          <p class="token-help">建议名称填写“小安工作台”，设置较短有效期，并只授予 <code>profile:read</code>、<code>api_key:read</code>、<code>api_key:reveal</code>。创建后立即复制并粘贴到下方；不要使用主站密码或普通 <code>sk-</code> API Key，也不要把令牌发给任何人。</p>
-          <a class="token-help-link" href="{token_page_url}" target="_blank" rel="noopener noreferrer">打开主站创建访问令牌（新标签页）</a>
-          <input id="xa-panel-token" name="panel_access_token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴刚创建的个人访问令牌" required />
+          <p id="xa-panel-token-status" class="token-help" data-saved="{saved_status}">{panel_token_status}</p>
+          <details id="xa-panel-token-details"{panel_details_open}>
+            <summary id="xa-panel-token-summary">{panel_summary}</summary>
+            <p class="token-help">打开主站，进入「个人 → 安全与访问 → 访问令牌」，点击「创建访问令牌」。令牌必须属于上方显示的账号。</p>
+            <p class="token-help">为启用实时额度和 API Key 同步，仅授予 <code>profile:read</code>、<code>api_key:read</code>、<code>api_key:reveal</code>。建议设置有效期，创建后立即复制。不要填写主站密码或普通 API Key。</p>
+            <a class="token-help-link" href="{token_page_url}" target="_blank" rel="noopener noreferrer">打开主站创建访问令牌（新标签页）</a>
+            <label for="xa-panel-token">小安专用个人访问令牌</label>
+            <input id="xa-panel-token" name="panel_access_token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴个人访问令牌" {panel_token_required} />
+          </details>
         </div>
         <button type="submit" name="decision" value="deny" class="deny" formnovalidate>取消</button>
         <button type="submit" id="xa-approve-btn" name="decision" value="approve" class="approve" {'' if preauthed else 'disabled'}>同意授权并登录</button>
@@ -810,8 +925,17 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
                     "newapi_username": uname,
                 },
             )
+            panel_token_bound = bool(
+                user
+                and self.server.store.has_panel_access_token(client_id, str(user.get("id") or ""))
+            )
             self._html(
-                self._render_authorize_page(scopes=scopes, nonce=nonce, user=user),
+                self._render_authorize_page(
+                    scopes=scopes,
+                    nonce=nonce,
+                    user=user,
+                    panel_token_bound=panel_token_bound,
+                ),
                 set_cookies=[self._consent_cookie(nonce)],
             )
             return
@@ -905,6 +1029,24 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
             self._json({"error": "payload_too_large"}, HTTPStatus.BAD_REQUEST); return
         raw_body = self.rfile.read(length) if length > 0 else b""
 
+        if parsed.path == "/oauth2/panel-token/status":
+            if not self.server.rate_limiter.allow(f"panel-status:{self._client_ip()}", 60, 300):
+                self._json({"error": "rate_limit_exceeded"}, HTTPStatus.TOO_MANY_REQUESTS); return
+            form = parse_qs(raw_body.decode("utf-8", "replace"))
+            access_token = _clean(form.get("access_token", [""])[0])
+            if not access_token:
+                self._json({"error": "invalid_token"}, HTTPStatus.UNAUTHORIZED); return
+            self_res = self._newapi_call("/api/user/self", bearer_token=access_token)
+            if not self_res.get("success") or not isinstance(self_res.get("data"), dict):
+                self._json({"error": "invalid_token"}, HTTPStatus.UNAUTHORIZED); return
+            uid = str(self_res["data"].get("id") or "")
+            if not uid:
+                self._json({"error": "invalid_token"}, HTTPStatus.UNAUTHORIZED); return
+            self._json({
+                "bound": self.server.store.has_panel_access_token(self.server.client_id, uid),
+            })
+            return
+
         if parsed.path == "/oauth2/authorize":
             if not self.server.rate_limiter.allow(f"auth:{self._client_ip()}", 30, 300):
                 self._html("<h1>429 授权请求过于频繁，请稍后再试</h1>", HTTPStatus.TOO_MANY_REQUESTS); return
@@ -944,7 +1086,21 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
                 self._html("<h1>401 主站账号身份不匹配，请重新发起授权</h1>", HTTPStatus.UNAUTHORIZED, set_cookies=clear_cookies); return
             username = _clean(user.get("username") or ctx.get("newapi_username"))
 
-            panel_tok, panel_err = self._validate_panel_access_token(panel_access_token, uid)
+            if panel_access_token:
+                panel_tok, panel_err = self._validate_panel_access_token(panel_access_token, uid)
+                if not panel_err:
+                    self.server.store.save_panel_access_token(ctx["client_id"], uid, panel_tok)
+            else:
+                stored_panel_token = self.server.store.get_panel_access_token(ctx["client_id"], uid)
+                if not stored_panel_token:
+                    panel_tok, panel_err = "", "scoped_access_token_required"
+                else:
+                    panel_tok, panel_err = self._validate_panel_access_token(stored_panel_token, uid)
+                    if panel_err:
+                        panel_tok, panel_err = "", "saved_panel_access_token_invalid"
+                    else:
+                        # Re-encrypt any legacy per-OAuth PAT as an account-level binding.
+                        self.server.store.save_panel_access_token(ctx["client_id"], uid, panel_tok)
             if panel_err:
                 panel_err_desc = {
                     "scoped_access_token_required": "请先在主站创建个人访问令牌，并授予 profile:read、api_key:read、api_key:reveal 后重新授权。",
@@ -952,6 +1108,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
                     "api_key_read_scope_required": "个人访问令牌缺少 api_key:read 权限；请在主站重新创建并授予所需权限。",
                     "api_key_reveal_scope_required": "个人访问令牌缺少 api_key:reveal 权限；请在主站重新创建并授予查看完整 Key 的权限。",
                     "api_key_scope_probe_unexpected_result": "主站访问令牌权限检查未得到预期结果，请稍后重试。",
+                    "saved_panel_access_token_invalid": "已保存的个人访问令牌校验失败。请重新发起授权，在授权页展开「更换令牌」并填写有效令牌。",
                 }.get(panel_err, "个人访问令牌校验失败，请检查令牌权限后重试。")
                 self._redirect(f"{redirect_uri}{sep}{urlencode({'error': panel_err, 'error_description': panel_err_desc, 'state': ctx['state']})}", set_cookies=clear_cookies)
                 return
