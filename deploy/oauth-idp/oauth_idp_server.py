@@ -528,6 +528,40 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         except URLError as exc:
             raise ValueError(f"无法连接主站 New API: {exc}") from exc
 
+    def _validate_panel_access_token(self, raw_token: str, expected_uid: str) -> tuple[str, str]:
+        """Validate a user-created, read-only New API PAT for Xiaoan integration."""
+        token = _clean(raw_token)
+        if not token:
+            return "", "scoped_access_token_required"
+        profile_res = self._newapi_call(
+            "/api/user/self",
+            bearer_token=token,
+            newapi_uid=expected_uid,
+        )
+        profile = profile_res.get("data") if isinstance(profile_res.get("data"), dict) else {}
+        if not profile_res.get("success") or str(profile.get("id") or "") != str(expected_uid):
+            return "", "invalid_scoped_access_token"
+        keys_res = self._newapi_call(
+            "/api/token/?p=1&size=1&page_size=1",
+            bearer_token=token,
+            newapi_uid=expected_uid,
+        )
+        if not keys_res.get("success"):
+            return "", "api_key_read_scope_required"
+        # Probe a deliberately nonexistent key ID; middleware checks the reveal scope before
+        # controller lookup, so no real API key is ever read during consent.
+        reveal_probe = self._newapi_call(
+            "/api/token/0/key",
+            method="POST",
+            bearer_token=token,
+            newapi_uid=expected_uid,
+        )
+        if int(reveal_probe.get("_http_status") or 200) == 403:
+            return "", "api_key_reveal_scope_required"
+        if reveal_probe.get("success"):
+            return "", "api_key_scope_probe_unexpected_result"
+        return token, ""
+
     def _parse_bearer(self) -> str:
         auth = _clean(self.headers.get("Authorization"))
         if auth.lower().startswith("bearer "):
@@ -647,6 +681,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
             for s in scopes
         )
         signin_url = html.escape(f"{self.server.newapi_public_url}/sign-in")
+        token_page_url = html.escape(self.server.newapi_public_url.rstrip("/") + "/")
         escaped_nonce = html.escape(nonce)
         loading_cls = "hidden" if preauthed else ""
         consent_cls = "" if preauthed else "hidden"
@@ -664,6 +699,13 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
   .sub {{ margin:0 0 18px; font-size:13px; color:#94a3b8; line-height:1.5; }}
   .acct {{ padding:10px 12px; border-radius:10px; background:rgba(59,130,246,0.12); border:1px solid rgba(59,130,246,0.28); font-size:13px; margin-bottom:16px; }}
   .warn {{ padding:12px 14px; border-radius:10px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.3); font-size:13px; color:#fde68a; line-height:1.55; margin-bottom:16px; }}
+  .token-box {{ margin:0 0 18px; padding:12px; border-radius:10px; background:rgba(15,23,42,0.75); border:1px solid rgba(148,163,184,0.2); }}
+  .token-box label {{ display:block; margin:0 0 8px; font-size:13px; font-weight:600; }}
+  .token-box p {{ margin:0 0 10px; color:#94a3b8; font-size:12px; line-height:1.55; }}
+  .token-help {{ margin:0 0 8px; color:#cbd5e1; font-size:12px; line-height:1.6; }}
+  .token-help-link {{ display:inline-block; color:#7dd3fc; font-size:12px; line-height:1.6; text-decoration:none; }}
+  .token-help-link:hover {{ text-decoration:underline; }}
+  .token-box input {{ width:100%; box-sizing:border-box; height:40px; padding:0 11px; border:1px solid rgba(148,163,184,0.3); border-radius:8px; background:#0b101b; color:#e2e8f0; font-size:13px; }}
   ul {{ list-style:none; padding:0; margin:0 0 20px; display:grid; gap:10px; }}
   li {{ display:flex; align-items:flex-start; gap:9px; font-size:13px; color:#cbd5e1; line-height:1.45; }}
   .dot {{ width:7px; height:7px; border-radius:50%; background:#38bdf8; margin-top:6px; flex-shrink:0; }}
@@ -702,7 +744,15 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
       <form method="post" action="/oauth2/authorize" class="actions">
         <input type="hidden" name="nonce" value="{escaped_nonce}" />
         <input type="hidden" id="xa-access-token" name="access_token" value="" />
-        <button type="submit" name="decision" value="deny" class="deny">取消</button>
+        <div class="token-box" style="flex-basis:100%">
+          <label for="xa-panel-token">小安专用个人访问令牌</label>
+          <p>为启用实时额度和 API Key 同步，请先在主站“个人访问令牌”中创建专用令牌，仅授予 <code>profile:read</code>、<code>api_key:read</code>、<code>api_key:reveal</code>。建议设置有效期；令牌只提交到本授权服务，并加密保存在服务端。不要粘贴主站密码或普通 API Key。</p>
+          <p class="token-help">获取方法：点击下方“打开主站”，登录上方显示的同一个主站账号；进入「个人 → 安全与访问 → 访问令牌」，点击「创建访问令牌」。令牌必须属于上方显示的账号，否则绑定会被拒绝。</p>
+          <p class="token-help">建议名称填写“小安工作台”，设置较短有效期，并只授予 <code>profile:read</code>、<code>api_key:read</code>、<code>api_key:reveal</code>。创建后立即复制并粘贴到下方；不要使用主站密码或普通 <code>sk-</code> API Key，也不要把令牌发给任何人。</p>
+          <a class="token-help-link" href="{token_page_url}" target="_blank" rel="noopener noreferrer">打开主站创建访问令牌（新标签页）</a>
+          <input id="xa-panel-token" name="panel_access_token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴刚创建的个人访问令牌" required />
+        </div>
+        <button type="submit" name="decision" value="deny" class="deny" formnovalidate>取消</button>
         <button type="submit" id="xa-approve-btn" name="decision" value="approve" class="approve" {'' if preauthed else 'disabled'}>同意授权并登录</button>
       </form>
     </div>
@@ -862,6 +912,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
             nonce = _clean(form.get("nonce", [""])[0])
             decision = _clean(form.get("decision", ["deny"])[0])
             access_token = _clean(form.get("access_token", [""])[0])
+            panel_access_token = _clean(form.get("panel_access_token", [""])[0])
             cookie_nonce = self._read_cookie("xiaoan_oauth_consent")
             clear_cookies = [self._consent_cookie("")]
             if not nonce or not cookie_nonce or not hmac.compare_digest(cookie_nonce, nonce):
@@ -893,13 +944,16 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
                 self._html("<h1>401 主站账号身份不匹配，请重新发起授权</h1>", HTTPStatus.UNAUTHORIZED, set_cookies=clear_cookies); return
             username = _clean(user.get("username") or ctx.get("newapi_username"))
 
-            if access_token:
-                tok_res = self._newapi_call("/api/user/token", bearer_token=access_token)
-            else:
-                tok_res = self._newapi_call("/api/user/token", cookie_header=cookie_hdr)
-            panel_tok = _clean(tok_res.get("data")) if tok_res.get("success") else ""
-            if not panel_tok:
-                self._redirect(f"{redirect_uri}{sep}{urlencode({'error': 'token_generation_failed', 'state': ctx['state']})}", set_cookies=clear_cookies)
+            panel_tok, panel_err = self._validate_panel_access_token(panel_access_token, uid)
+            if panel_err:
+                panel_err_desc = {
+                    "scoped_access_token_required": "请先在主站创建个人访问令牌，并授予 profile:read、api_key:read、api_key:reveal 后重新授权。",
+                    "invalid_scoped_access_token": "个人访问令牌无效，或不属于当前登录的主站账号。",
+                    "api_key_read_scope_required": "个人访问令牌缺少 api_key:read 权限；请在主站重新创建并授予所需权限。",
+                    "api_key_reveal_scope_required": "个人访问令牌缺少 api_key:reveal 权限；请在主站重新创建并授予查看完整 Key 的权限。",
+                    "api_key_scope_probe_unexpected_result": "主站访问令牌权限检查未得到预期结果，请稍后重试。",
+                }.get(panel_err, "个人访问令牌校验失败，请检查令牌权限后重试。")
+                self._redirect(f"{redirect_uri}{sep}{urlencode({'error': panel_err, 'error_description': panel_err_desc, 'state': ctx['state']})}", set_cookies=clear_cookies)
                 return
             code = self.server.store.issue_auth_code(
                 client_id=ctx["client_id"],

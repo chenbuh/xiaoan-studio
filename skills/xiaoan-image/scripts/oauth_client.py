@@ -89,7 +89,11 @@ def _http_json(
     json_data: dict[str, Any] | None = None,
     timeout: float = 15.0,
 ) -> dict[str, Any]:
-    req_headers = {"Accept": "application/json", **(headers or {})}
+    req_headers = {
+        "Accept": "application/json",
+        "User-Agent": "XiaoAn-Studio/1.0.0 (+https://image.22codex.xyz)",
+        **(headers or {}),
+    }
     body: bytes | None = None
     if form_data is not None:
         body = urlencode(form_data).encode("utf-8")

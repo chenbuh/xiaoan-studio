@@ -366,7 +366,11 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         st, _, hdrs2 = browser.req(
             "POST",
             f"{self.idp_url}/oauth2/authorize",
-            form_body={"nonce": nonce, "decision": "approve"},
+            form_body={
+                "nonce": nonce,
+                "decision": "approve",
+                "panel_access_token": self.mock_newapi.users[newapi_uid]["panel_token"],
+            },
         )
         self.assertEqual(st, 302)
         cb_url = hdrs2["location"]
@@ -578,7 +582,12 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         st, _, hdrs2 = alice.req(
             "POST",
             f"{self.idp_url}/oauth2/authorize",
-            form_body={"nonce": nonce, "decision": "approve", "access_token": session_jwt},
+            form_body={
+                "nonce": nonce,
+                "decision": "approve",
+                "access_token": session_jwt,
+                "panel_access_token": self.mock_newapi.users["101"]["panel_token"],
+            },
         )
         self.assertEqual(st, 302)
         cb_url = hdrs2["location"]
