@@ -1,0 +1,22 @@
+services:
+  xiaoan-studio:
+    build: .
+    container_name: xiaoan-studio
+    ports:
+      - "8765:80"
+    volumes:
+      - ./data:/app/data
+    environment:
+      XIAOAN_DATA_DIR: /app/data
+      XIAOAN_S3_ENDPOINT: ${XIAOAN_S3_ENDPOINT:-}
+      XIAOAN_S3_REGION: ${XIAOAN_S3_REGION:-us-east-1}
+      XIAOAN_S3_BUCKET: ${XIAOAN_S3_BUCKET:-xiaoan-media}
+      XIAOAN_S3_ACCESS_KEY: ${XIAOAN_S3_ACCESS_KEY:-}
+      XIAOAN_S3_SECRET_KEY: ${XIAOAN_S3_SECRET_KEY:-}
+      XIAOAN_TRUST_PROXY: "1"
+      XIAOAN_MASTER_KEY: ${XIAOAN_MASTER_KEY:-}
+      XIAOAN_PEPPER: ${XIAOAN_PEPPER:-}
+      XIAOAN_PUBLIC_BASE_URL: ${XIAOAN_PUBLIC_BASE_URL:-${KLONG_PUBLIC_BASE_URL:-}}
+      XIAOAN_ADMIN_USER: ${XIAOAN_ADMIN_USER:-}
+      XIAOAN_ADMIN_PASS: ${XIAOAN_ADMIN_PASS:-}
+    restart: unless-stopped

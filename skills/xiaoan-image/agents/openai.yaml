@@ -1,0 +1,4 @@
+interface:
+  display_name: "小安工作台"
+  short_description: "使用小安工作台，通过 OpenAI、Gemini 或 Seedream 异步生成图片，也可生成视频"
+  default_prompt: "使用 $xiaoan-image 打开本地小安工作台，或帮我选择模型生成图片或视频。"

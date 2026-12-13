@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="xiaoan-token" content="__XIAOAN_TOKEN__" />
+    <link rel="icon" href="/favicon.ico?v=2" />
+    <link rel="icon" type="image/png" href="/app-icon.png?v=2" />
+    <link rel="apple-touch-icon" href="/app-icon.png?v=2" />
+    <script>
+      try {
+        var saved = localStorage.getItem('xiaoan-studio-theme-v2')
+        var theme = saved === 'light' ? 'light' : 'dark'
+        document.documentElement.dataset.theme = theme
+        document.documentElement.style.colorScheme = theme
+      } catch (e) {
+        document.documentElement.dataset.theme = 'dark'
+        document.documentElement.style.colorScheme = 'dark'
+      }
+    </script>
+    <title>小安工作台</title>
+    <script type="module" crossorigin src="/assets/index-CGJ3kjgL.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-vue-C4IO_5q6.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-storage-2tlO5PR5.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-markdown-BGPuC7pd.js">
+    <link rel="stylesheet" crossorigin href="/assets/index--vLIIeq1.css">
+  </head>
+  <body><div id="app"></div></body>
+</html>

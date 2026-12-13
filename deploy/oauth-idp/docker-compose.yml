@@ -1,0 +1,18 @@
+services:
+  xiaoan-oauth-idp:
+    build: .
+    container_name: xiaoan-oauth-idp
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      OAUTH_BIND_HOST: "127.0.0.1"
+      OAUTH_PORT: "${OAUTH_PORT:-8780}"
+      OAUTH_DATA_DIR: "/app/data"
+      NEWAPI_INTERNAL_URL: "${NEWAPI_INTERNAL_URL:-http://127.0.0.1:3000}"
+      NEWAPI_PUBLIC_URL: "${NEWAPI_PUBLIC_URL:-https://app.22codex.xyz}"
+      OAUTH_CLIENT_ID: "${OAUTH_CLIENT_ID:-xiaoan-studio}"
+      OAUTH_CLIENT_SECRET: "${OAUTH_CLIENT_SECRET}"
+      OAUTH_ALLOWED_REDIRECT_URIS: "${OAUTH_ALLOWED_REDIRECT_URIS}"
+      OAUTH_MASTER_KEY: "${OAUTH_MASTER_KEY:-}"
+    volumes:
+      - ./data:/app/data

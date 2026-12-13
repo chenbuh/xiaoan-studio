@@ -1,0 +1,12 @@
+.git
+.github
+_brand-transaction
+data
+.pytest_cache
+outputs
+skills/xiaoan-image/web/node_modules
+**/__pycache__
+**/*.pyc
+.env
+**/.env
+.DS_Store

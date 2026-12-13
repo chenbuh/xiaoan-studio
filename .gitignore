@@ -1,0 +1,17 @@
+__pycache__/
+node_modules/
+_brand-transaction/
+data/
+.pytest_cache/
+.playwright-cli/
+.playwright-mcp/
+output/playwright/
+tmp/
+*.py[cod]
+.env
+.env.*
+!.env.example
+outputs/
+generated.*
+studio.out
+studio.err

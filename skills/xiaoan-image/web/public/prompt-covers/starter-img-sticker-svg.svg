@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Origami Fox Stargazing Logo</title>
+  <desc>Minimalist geometric origami fox looking up at a golden star on a clean white background.</desc>
+  <rect width="1024" height="1024" fill="#FFFFFF"/>
+
+  <!-- Decorative stars -->
+  <g fill="#F3C969">
+    <path d="M735 205 L748 239 L782 252 L748 265 L735 299 L722 265 L688 252 L722 239 Z"/>
+    <path d="M579 298 L587 318 L607 326 L587 334 L579 354 L571 334 L551 326 L571 318 Z"/>
+    <path d="M817 398 L824 416 L842 423 L824 430 L817 448 L810 430 L792 423 L810 416 Z"/>
+  </g>
+  <circle cx="650" cy="168" r="5" fill="#E7A75C"/>
+  <circle cx="865" cy="296" r="4" fill="#E7A75C"/>
+  <circle cx="533" cy="218" r="4" fill="#E7A75C"/>
+
+  <!-- Fox tail -->
+  <path d="M330 689
+           C252 682 174 725 161 793
+           C150 854 217 884 285 850
+           L391 774 Z"
+        fill="#E88B50"/>
+  <path d="M161 793
+           C174 834 217 852 263 835
+           C286 827 306 810 326 792
+           C286 813 245 805 218 778
+           C193 758 172 770 161 793 Z"
+        fill="#F8DDBB"/>
+  <path d="M285 850 L391 774 L344 745 L238 827 Z"
+        fill="#D96D43"/>
+
+  <!-- Fox body -->
+  <path d="M316 689
+           L417 605
+           L537 669
+           L568 820
+           L430 868
+           L309 819 Z"
+        fill="#E98B50"/>
+  <path d="M417 605 L537 669 L462 749 L316 689 Z"
+        fill="#F5B56F"/>
+  <path d="M316 689 L462 749 L430 868 L309 819 Z"
+        fill="#D96F45"/>
+  <path d="M462 749 L568 820 L430 868 Z"
+        fill="#F4C58D"/>
+
+  <!-- Neck -->
+  <path d="M390 626 L472 550 L547 663 L462 749 Z"
+        fill="#E98B50"/>
+  <path d="M472 550 L547 663 L462 749 L462 624 Z"
+        fill="#F5B56F"/>
+
+  <!-- Head silhouette -->
+  <path d="M378 483
+           L349 319
+           L475 385
+           C526 353 584 365 626 407
+           L719 447
+           L642 508
+           C622 564 564 598 504 579
+           L433 631
+           L412 555 Z"
+        fill="#E98B50"/>
+
+  <!-- Left ear facets -->
+  <path d="M378 483 L349 319 L475 385 L447 468 Z"
+        fill="#D96F45"/>
+  <path d="M349 319 L414 401 L475 385 Z"
+        fill="#F4B36C"/>
+
+  <!-- Right ear and forehead -->
+  <path d="M475 385
+           L626 407
+           L719 447
+           L642 508
+           L531 490 Z"
+        fill="#F3B56E"/>
+  <path d="M626 407 L719 447 L642 508 L609 449 Z"
+        fill="#D96F45"/>
+
+  <!-- Face -->
+  <path d="M447 468
+           L531 490
+           L642 508
+           C625 559 565 590 504 579
+           L433 631
+           L412 555 Z"
+        fill="#F9E2C4"/>
+  <path d="M447 468 L531 490 L504 579 L433 631 L412 555 Z"
+        fill="#F5C995"/>
+
+  <!-- Muzzle -->
+  <path d="M504 579
+           C553 555 598 530 642 508
+           C630 551 588 579 541 588
+           Z"
+        fill="#FFFFFF"/>
+  <path d="M642 508 L719 447 L674 507 L643 521 Z"
+        fill="#D96F45"/>
+
+  <!-- Nose -->
+  <path d="M709 442 L731 448 L711 464 L695 455 Z"
+        fill="#453A39"/>
+
+  <!-- Eye -->
+  <path d="M548 467 Q562 446 580 464"
+        fill="none" stroke="#453A39" stroke-width="9"
+        stroke-linecap="round"/>
+
+  <!-- Geometric facial accents -->
+  <path d="M475 385 L531 490 L447 468 Z"
+        fill="#F9D9AE"/>
+  <path d="M462 749 L537 669 L568 820 Z"
+        fill="#EBA05F"/>
+
+  <!-- Subtle ground accent -->
+  <path d="M190 903 Q430 927 650 895"
+        fill="none" stroke="#F1E9DE" stroke-width="5"
+        stroke-linecap="round"/>
+</svg>
