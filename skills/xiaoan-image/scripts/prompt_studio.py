@@ -6439,6 +6439,13 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
             if parsed_path.path == "/api/system/update":
+                if db is None:
+                    self.json_response({"error": "在线更新仅允许已登录管理员使用"}, HTTPStatus.FORBIDDEN); return
+                update_session = self._current_session()
+                if not update_session:
+                    self.json_response({"error": "请先登录后再操作", "code": "UNAUTHORIZED"}, HTTPStatus.UNAUTHORIZED); return
+                if update_session["user"]["role"] != "admin":
+                    self.json_response({"error": "仅管理员可检查和触发在线更新"}, HTTPStatus.FORBIDDEN); return
                 try:
                     self.json_response(fetch_latest_tag())
                 except Exception as exc:
@@ -7124,6 +7131,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/settings/keyring":
                 self.json_response(ws.settings.set_keyring_options(payload)); return
             if path == "/api/system/update":
+                if db is None or session is None or session["user"]["role"] != "admin":
+                    self.json_response({"error": "仅管理员可触发在线更新"}, HTTPStatus.FORBIDDEN); return
                 if ws.jobs.has_active_jobs() and not payload.get("force"):
                     raise ValueError("当前有正在执行的生成任务，请等待任务完成后再一键更新")
                 self.json_response(perform_update(clean(payload.get("target_version")), schedule_restart=True)); return

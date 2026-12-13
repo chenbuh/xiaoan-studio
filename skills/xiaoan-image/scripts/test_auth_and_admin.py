@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -404,6 +405,35 @@ class HttpAuthAndAdminE2ETests(unittest.TestCase):
         self.server.server_close()
         self._tmp.cleanup()
 
+    def test_system_update_is_admin_only_on_read_and_trigger(self) -> None:
+        admin = self.auth_db.setup_initial_admin(
+            "update_admin", "Safe-Test-Password-493!", legacy_gallery_dir=self.root / "legacy_out",
+            legacy_settings_path=self.root / "legacy_settings.json", library=self.lib,
+        )
+        user = self.auth_db.create_user_by_admin(
+            admin, {"username": "update_user", "password": "Safe-Test-Password-493!", "role": "user"}
+        )
+        admin_session = self.auth_db.create_session(admin["id"])
+        user_session = self.auth_db.create_session(user["id"])
+        admin_client, user_client, anonymous = _Client(self.base_url), _Client(self.base_url), _Client(self.base_url)
+        admin_client.csrf_token = admin_session["csrf_token"]
+        user_client.csrf_token = user_session["csrf_token"]
+        admin_cookie = {"Cookie": f"xiaoan_session={admin_session['token']}"}
+        user_cookie = {"Cookie": f"xiaoan_session={user_session['token']}"}
+
+        self.assertEqual(anonymous.get_json("/api/system/update")[0], 401)
+        self.assertEqual(anonymous.post_json("/api/system/update", {"target_version": "main"})[0], 401)
+        self.assertEqual(user_client.get_json("/api/system/update", headers=user_cookie)[0], 403)
+        self.assertEqual(user_client.post_json("/api/system/update", {"target_version": "main"}, headers=user_cookie)[0], 403)
+
+        with mock.patch("prompt_studio.fetch_latest_tag", return_value={"current_version": "1.0.0"}), \
+             mock.patch("prompt_studio.perform_update", return_value={"accepted": True, "status": "queued"}) as dispatch:
+            self.assertEqual(admin_client.get_json("/api/system/update", headers=admin_cookie)[0], 200)
+            status, result = admin_client.post_json("/api/system/update", {"target_version": "main"}, headers=admin_cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["accepted"])
+        dispatch.assert_called_once_with("main", schedule_restart=True)
+
     def _solve_captcha_http(self, client: _Client) -> tuple[str, str]:
         status, cap = client.get_json("/api/auth/captcha")
         self.assertEqual(status, 200)
@@ -663,6 +693,35 @@ class PostLoginIsolationAndAntiScrapingTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self._tmp.cleanup()
+
+    def test_system_update_is_admin_only_on_read_and_trigger(self) -> None:
+        admin = self.auth_db.setup_initial_admin(
+            "update_admin", "Safe-Test-Password-493!", legacy_gallery_dir=self.root / "legacy_out",
+            legacy_settings_path=self.root / "legacy_settings.json", library=self.lib,
+        )
+        user = self.auth_db.create_user_by_admin(
+            admin, {"username": "update_user", "password": "Safe-Test-Password-493!", "role": "user"}
+        )
+        admin_session = self.auth_db.create_session(admin["id"])
+        user_session = self.auth_db.create_session(user["id"])
+        admin_client, user_client, anonymous = _Client(self.base_url), _Client(self.base_url), _Client(self.base_url)
+        admin_client.csrf_token = admin_session["csrf_token"]
+        user_client.csrf_token = user_session["csrf_token"]
+        admin_cookie = {"Cookie": f"xiaoan_session={admin_session['token']}"}
+        user_cookie = {"Cookie": f"xiaoan_session={user_session['token']}"}
+
+        self.assertEqual(anonymous.get_json("/api/system/update")[0], 401)
+        self.assertEqual(anonymous.post_json("/api/system/update", {"target_version": "main"})[0], 401)
+        self.assertEqual(user_client.get_json("/api/system/update", headers=user_cookie)[0], 403)
+        self.assertEqual(user_client.post_json("/api/system/update", {"target_version": "main"}, headers=user_cookie)[0], 403)
+
+        with mock.patch("prompt_studio.fetch_latest_tag", return_value={"current_version": "1.0.0"}), \
+             mock.patch("prompt_studio.perform_update", return_value={"accepted": True, "status": "queued"}) as dispatch:
+            self.assertEqual(admin_client.get_json("/api/system/update", headers=admin_cookie)[0], 200)
+            status, result = admin_client.post_json("/api/system/update", {"target_version": "main"}, headers=admin_cookie)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["accepted"])
+        dispatch.assert_called_once_with("main", schedule_restart=True)
 
     def _solve_captcha_http(self, client: _Client) -> tuple[str, str]:
         status, cap = client.get_json("/api/auth/captcha")

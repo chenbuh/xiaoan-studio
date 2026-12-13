@@ -1,5 +1,7 @@
 services:
   xiaoan-studio:
+    image: ghcr.io/chenbuh/xiaoan-studio:latest
+    pull_policy: always
     build: .
     container_name: xiaoan-studio
     ports:
@@ -19,4 +21,6 @@ services:
       XIAOAN_PUBLIC_BASE_URL: ${XIAOAN_PUBLIC_BASE_URL:-${KLONG_PUBLIC_BASE_URL:-}}
       XIAOAN_ADMIN_USER: ${XIAOAN_ADMIN_USER:-}
       XIAOAN_ADMIN_PASS: ${XIAOAN_ADMIN_PASS:-}
+      XIAOAN_UPDATE_REPOSITORY: ${XIAOAN_UPDATE_REPOSITORY:-chenbuh/xiaoan-studio}
+      XIAOAN_UPDATE_GITHUB_TOKEN: ${XIAOAN_UPDATE_GITHUB_TOKEN:-}
     restart: unless-stopped

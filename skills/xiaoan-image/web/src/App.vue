@@ -3829,7 +3829,6 @@ const MAX_AUDIO_REF_BYTES = 30 * 1024 * 1024
 const MAX_TOTAL_UPLOAD_BYTES = 480 * 1024 * 1024
 const INPUT_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
 const appVersion = packageInfo.version
-const updateCheckUrl = ''
 const rawPkgCheckUrl = ''
 const updateCacheKey = 'xiaoan-prompt-studio-update-check-v1'
 const themeStorageKey = 'xiaoan-studio-theme-v2'
@@ -4026,8 +4025,8 @@ const gallerySortOptions: SelectOption[] = [
   { value: 'name_asc', label: '名称排序' },
 ]
 
-const updateStatus = reactive({ latestVersion: '', checkedAt: 0, checked: false, checking: false, error: '' })
-const updateAvailable = computed(() => Boolean(updateCheckUrl && compareVersions(updateStatus.latestVersion, appVersion) > 0))
+const updateStatus = reactive({ latestVersion: '', checkedAt: 0, checked: false, checking: false, error: '', configured: false, updateReady: false, updateAvailable: false })
+const updateAvailable = computed(() => updateStatus.updateAvailable)
 const updatingSystem = ref(false)
 
 const sourceDisplay: Record<string, string> = {
@@ -10037,15 +10036,46 @@ async function downloadGalleryArchive() {
 
 // Updates
 async function checkForUpdates(notify = false) {
-  updateStatus.latestVersion = `v${appVersion}`
-  updateStatus.checkedAt = Date.now()
-  updateStatus.checked = true
+  if (currentUser.value?.role !== 'admin') {
+    showToast('error', '仅管理员可检查在线更新')
+    return
+  }
+  updateStatus.checking = true
   updateStatus.error = ''
-  if (notify) showToast('info', `当前版本 v${appVersion}，未配置更新源`)
+  try {
+    const status = await api('/api/system/update')
+    updateStatus.latestVersion = String(status.latest_version || appVersion)
+    updateStatus.updateAvailable = Boolean(status.update_available)
+    updateStatus.configured = Boolean(status.configured)
+    updateStatus.updateReady = Boolean(status.update_ready)
+    updateStatus.checkedAt = Date.now()
+    updateStatus.checked = true
+    updateStatus.error = String(status.error || '')
+    if (notify) showToast('info', status.error || (status.update_available ? `发现新版本 ${status.latest_version}` : `当前已是最新版本 v${appVersion}`))
+  } catch (error: any) {
+    updateStatus.error = error?.message || '检查更新失败'
+    if (notify) showToast('error', updateStatus.error)
+  } finally {
+    updateStatus.checking = false
+  }
 }
 
 async function runOneClickUpdate() {
-  showToast('info', '未配置更新源，已清空一键更新')
+  if (currentUser.value?.role !== 'admin') {
+    showToast('error', '仅管理员可执行在线更新')
+    return
+  }
+  if (!updateStatus.updateReady || updatingSystem.value) return
+  if (!window.confirm('将通过 GitHub Actions 更新服务器容器。数据目录和 .env 会保留，并在更新前创建备份。继续吗？')) return
+  updatingSystem.value = true
+  try {
+    const result = await api('/api/system/update', { method: 'POST', body: JSON.stringify({ target_version: 'main' }) })
+    showToast('success', result?.accepted ? '更新任务已提交；请在 GitHub Actions 查看部署进度' : '更新任务已提交')
+  } catch (error: any) {
+    showToast('error', error?.message || '提交更新任务失败')
+  } finally {
+    updatingSystem.value = false
+  }
 }
 
 // Helpers

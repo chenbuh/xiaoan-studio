@@ -41,7 +41,7 @@
 | 🎬 | 视频生成 | HappyWan 支持文生视频、首尾帧、多素材参考、视频编辑和延长。支持 `xiaoan-sdj` 全系 5 款（`sdj-2.0` / `2.0-fast` / `2.0-mini` / `2.5` / `2.5-flash`，支持可选「服务端默认」画幅、自定义像素分辨率如 `1280x720`、`content` 多模态数组、高级控制参数 `service_tier`/`execution_expires_after`/`priority`/`output_format`、签名成片直链 `video_url` 与尾帧直链 `last_frame_url` 下载及 `sdj-2.5` 样片升级）及官方 **`MiniMax-H3`**（`720p`/`1080P`/`2K`/`4K`、4–30s、首尾帧与图/视频/音频参考、`use_context_ir` / `skill_id` / `mute_audio` / `aigc_watermark`），也可选择 Seedance 2.5 / 2.0、Grok Video 1.5、Wan 3.0、MAGI-2 和 Muse Video。**支持一键复制视频链接及在预览/检视弹窗截取复制当前画面帧为 PNG**。**所有视频模型的参考图、参考视频、参考音频与首尾帧均支持公网链接与本地文件上传**：本机或浏览器提交后由服务端（`/api/video-relay/` 与 `ephemeral_refs` 内存回源，支持 HTTP Range 分片）自动转为仅对上游可见的隐藏临时公网 URL，前端与历史记录绝不暴露该地址且任务结束即销毁，防止站点被当作公网图床/存储桶。 |
 |  📚   | 提示词集与投稿审核 | **管理员**可直接新增/编辑/删除/批量导入导出提示词集；**普通用户**支持查看与「申请投稿」（含封面上传/图库选图），由管理员在后台审核通过或驳回（通过后卡片与详情页展示投稿人署名）；内置 **AI 提示词助手**。提示词封面采用**前端预压缩 + 服务端双规格 WebP（480px 瀑布流缩略图 + 1440px 详情图）+ SHA-256 内容去重**，大幅节省存储空间与带宽 |
 |  🔒   | 零明文密钥保险箱与后台 | 平台不提供公共密钥，每位用户登录后配置并保存自己的 API Key：服务端采用 **Argon2id + Pepper** 口令哈希与 **AES-256-GCM + HKDF + AAD** 落库加密（严格零 MD5），前端零明文且隔离会话；内置完整 **管理员后台**（`#/admin`）支持开放/邀请码/关闭注册切换、**主站 New API OAuth 2.0 授权登录、实时额度查看与个人 Key 一键加密同步**、独立 **个人资料页**（`#/profile`）、普通用户作品默认 **2 天自动清理（管理员硬豁免永久保留）**、防爬虫防逆向加固 |
-|  ⚡   | 部署与版本管理 | 提供 Docker 源码部署；可从本仓库同步更新后重新构建。网页内一键更新源目前未配置，避免误拉取其他仓库代码 |
+|  ⚡   | 部署与版本管理 | 支持管理员通过 GitHub Actions 一键更新；更新前备份用户数据并保留 Docker 持久化数据 |
 
 ---
 
@@ -86,7 +86,7 @@
 
 ## 从 GitHub 源码部署与更新
 
-服务器需安装 Docker Engine 和 Docker Compose V2。首次部署：
+服务器需安装 Docker Engine、Docker Compose V2 和 Git。首次部署：
 
 ```bash
 git clone https://github.com/chenbuh/xiaoan-studio.git
@@ -96,14 +96,18 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-从本仓库获取代码更新并重建容器：
+### 管理员一键在线更新
 
-```bash
-git pull --ff-only
-docker compose up -d --build
-```
+应用内「设置 → 更新」仅对管理员显示。触发后，应用服务端仅向固定的 GitHub Actions `deploy.yml` 工作流发送请求；工作流先构建并推送 `ghcr.io/chenbuh/xiaoan-studio:latest`，再通过 SSH 登录服务器拉取仓库 `main`，执行 `deploy/host-update.sh`。该脚本将 `data/` 和 `.env` 备份并验证归档，然后只执行 `docker compose pull xiaoan-studio` 与 `docker compose up -d --no-deps xiaoan-studio`。它不执行 `down -v`，不删除或重建 `data/`，也不覆盖 `.env`。更新备份存放于 `backups/`，需要额外磁盘空间（约为数据目录大小）。
 
-更新前请备份 `data/` 和 `.env`。网页应用内的一键更新源目前未配置，请使用上述源码更新方式。仓库已包含 GitHub Actions 工作流：推送到 `main` 或发布 `v*` 标签后会尝试构建并推送 GHCR 镜像 `ghcr.io/chenbuh/xiaoan-studio`；首次使用预构建镜像前，请先确认 GitHub Actions 工作流成功，且该镜像包的访问权限适合你的服务器。不要运行仍指向其他仓库或镜像的旧安装/更新脚本。
+首次启用需要一次性配置：
+
+1. GitHub 仓库 Settings → Secrets and variables → Actions 添加 `DEPLOY_SSH_HOST`、`DEPLOY_SSH_PORT`、`DEPLOY_SSH_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_SSH_KNOWN_HOSTS`、`DEPLOY_PROJECT_PATH`。SSH 私钥应使用专用部署账户；`KNOWN_HOSTS` 必须是你核实过的服务器主机密钥，工作流启用严格主机密钥校验，不接受未知主机。GHCR 镜像包需设为 Public，或在服务器预先以可读包的凭据登录 `ghcr.io`。
+2. 部署目录须是本仓库的 Git checkout，且部署账户可运行 Docker Compose。`data/` 与 `.env` 留在项目目录；工作流仅 `git pull --ff-only origin main`，不会删除未跟踪数据。
+3. 在服务器 `.env` 设置 `XIAOAN_UPDATE_REPOSITORY=chenbuh/xiaoan-studio` 和 `XIAOAN_UPDATE_GITHUB_TOKEN`。令牌用 Fine-grained PAT，仅授权该仓库并授予 `Actions: write`；不要把 token、SSH 私钥或服务器密码提交到 GitHub。修改后运行 `docker compose up -d --build` 使容器读取配置。
+4. 以管理员登录，在「设置 → 更新」检查版本并提交更新。普通用户、匿名用户在服务端 API 上同样会被拒绝；更新任务在 GitHub Actions 页面查看。
+
+更新失败不会清理用户数据；归档备份可用于人工恢复。若尚未完成在线更新配置，可手动执行 `git pull --ff-only origin main` 后运行 `docker compose up -d --build`。首次使用前建议手动备份 `data/` 与 `.env`。
 
 ## RustFS 对象存储（可选）
 

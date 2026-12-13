@@ -313,10 +313,24 @@
               <div>
                 <strong style="font-size: 14px">当前版本 v{{ appVersion }}</strong>
                 <p style="margin: 4px 0 0; font-size: 12.5px; color: var(--st-text-3)">
-                  未配置远程更新源，已清空一键更新，不会拉取或覆盖外部仓库代码。
+                  {{ updateStatus.error || (updateStatus.checked ? `最新版本：${updateStatus.latestVersion}` : '检查 GitHub Release；更新通过 GitHub Actions 在服务器执行。') }}
+                </p>
+                <p style="margin: 4px 0 0; font-size: 12px; color: var(--st-text-3)">
+                  更新前自动备份 data/ 与 .env；只替换应用容器，不删除持久化数据。
                 </p>
               </div>
+              <div v-if="currentUser?.role === 'admin'" style="display: flex; gap: 8px; flex-wrap: wrap">
+                <button type="button" class="ka-btn secondary" :disabled="updateStatus.checking || updatingSystem" @click="$emit('check-updates')">
+                  {{ updateStatus.checking ? '检查中…' : '检查更新' }}
+                </button>
+                <button type="button" class="ka-btn" :disabled="!updateStatus.updateReady || updatingSystem" @click="$emit('run-update')">
+                  {{ updatingSystem ? '提交中…' : (updateAvailable ? '一键更新' : '部署最新版本') }}
+                </button>
+              </div>
             </div>
+            <p v-if="currentUser?.role === 'admin' && !updateStatus.updateReady" style="font-size: 12px; color: var(--st-text-3)">
+              还需在服务器 .env 配置仓库范围的 GitHub Actions 访问令牌，并在仓库配置部署 SSH secrets；详见 README「在线更新配置」。
+            </p>
           </div>
         </Transition>
       </section>
@@ -349,7 +363,7 @@ const props = defineProps<{
   storageBusy: boolean
   requestTimeout: number
   networkRetries: number
-  updateStatus: { latestVersion: string; checking: boolean; checked: boolean; error: string }
+  updateStatus: { latestVersion: string; checking: boolean; checked: boolean; error: string; configured: boolean; updateReady: boolean; updateAvailable: boolean }
   updateAvailable: boolean
   updatingSystem: boolean
   formatBytesFn: (v: number) => string
@@ -386,7 +400,7 @@ const modalTabOptions = computed(() => [
   { value: 'connections', label: '密钥', icon: 'lucide:key-round' },
   { value: 'storage', label: '存储与网络', icon: 'lucide:hard-drive' },
   ...(props.currentUser ? [{ value: 'account', label: '账号安全', icon: 'lucide:shield-check' }] : []),
-  { value: 'updates', label: '更新', icon: 'lucide:refresh-cw', dot: props.updateAvailable },
+  ...(props.currentUser?.role === 'admin' ? [{ value: 'updates', label: '更新', icon: 'lucide:refresh-cw', dot: props.updateAvailable }] : []),
 ])
 
 const timeoutOptions = [
