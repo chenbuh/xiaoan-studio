@@ -1,11 +1,11 @@
 <template>
   <Transition name="ka-dialog">
     <div v-if="open" class="ka-backdrop" @mousedown.self="$emit('close')">
-      <section class="ka-modal" style="width: min(620px, 94vw); max-height: 90vh; overflow-y: auto" role="dialog" aria-modal="true" :aria-label="editingId ? '编辑提示词' : '新建提示词'">
+      <section class="ka-modal" style="width: min(620px, 94vw); max-height: 90vh; overflow-y: auto" role="dialog" aria-modal="true" :aria-label="editingId ? '编辑提示词模板' : '新建提示词模板'">
         <div class="ka-modal-head" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px">
           <div>
-            <strong style="font-size: 16px">{{ editingId ? '编辑提示词卡片' : '新建提示词卡片' }}</strong>
-            <p style="margin: 3px 0 0; font-size: 12px; color: var(--st-text-3)">保存到我的本地自有词库，支持随时编辑、做同款与 JSON 导出</p>
+            <strong style="font-size: 16px">{{ editingId ? '编辑提示词模板' : '新建提示词模板' }}</strong>
+            <p style="margin: 3px 0 0; font-size: 12px; color: var(--st-text-3)">保存后可在「提示词模板」中编辑、做同款或导出 JSON。</p>
           </div>
           <button type="button" class="ka-icon-btn" style="width: 30px; height: 30px" @click="$emit('close')">
             <Icon icon="lucide:x" width="15" height="15" />
@@ -116,7 +116,7 @@
             :disabled="saving || !draft.title.trim() || !draft.prompt.trim()"
             @click="submit"
           >
-            {{ saving ? '正在保存…' : (editingId ? '保存修改' : '保存到词库') }}
+            {{ saving ? '正在保存…' : (editingId ? '保存修改' : '保存为模板') }}
           </button>
         </div>
       </section>

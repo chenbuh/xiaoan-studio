@@ -58,7 +58,7 @@
         <form style="display: grid; gap: 12px" @submit.prevent="saveProfile">
           <div class="ka-field-row" style="gap: 12px; flex-wrap: wrap">
             <label class="ka-field" style="flex: 1; min-width: 200px">
-              <span class="ka-label">展示昵称（提示词卡片优先展示）</span>
+              <span class="ka-label">展示昵称（模板署名优先使用）</span>
               <input v-model.trim="form.display_name" class="ka-input" maxlength="40" placeholder="例如：小安创作者" />
             </label>
             <label class="ka-field" style="flex: 1; min-width: 220px">

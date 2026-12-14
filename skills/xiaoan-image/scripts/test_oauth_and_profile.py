@@ -383,7 +383,7 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.assertEqual(st, 302)
         cb_url = hdrs2["location"]
 
-        # Studio callback exchanges code + PKCE, issues session & redirects to #/create or #/profile
+        # Studio callback exchanges code + PKCE, redirects to binding, login, or profile
         st, _, hdrs3 = browser.req("GET", cb_url)
         return st, hdrs3.get("location", "")
 
@@ -403,13 +403,144 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
             include_panel_token=include_panel_token,
         )
 
+    def _configure_linking(self, *, quick: bool = False) -> dict:
+        admin = _BrowserSession()
+        st, created = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
+            "username": "admin_main", "password": "AdminMainPass#2026",
+        })
+        self.assertEqual(st, 201)
+        actor = created["user"]
+        self.auth_db.update_system_settings(actor, {"captcha_on_register": False})
+        self.auth_db.update_oauth_config(actor, {
+            "oauth_enabled": True, "oauth_auto_register": quick,
+            "oauth_base_url": f"{self.idp_url}/oauth2",
+            "oauth_client_id": self.client_id, "oauth_client_secret": self.client_secret,
+        })
+        return actor
+
+    def _pending(self, browser: _BrowserSession) -> dict:
+        st, result = browser.json_req("GET", f"{self.studio_url}/api/auth/status")
+        self.assertEqual(st, 200)
+        self.assertFalse(result["authenticated"])
+        self.assertTrue(result["oauth_pending"])
+        self.assertNotIn("access_token", json.dumps(result))
+        return result["oauth_pending"]
+
+    def _confirm_quick_signup(self, browser: _BrowserSession, location: str) -> None:
+        self.assertEqual(location, "/#/agent?oauth_link=1")
+        pending = self._pending(browser)
+        self.assertTrue(pending["quick_register"])
+        st, result = browser.json_req("POST", f"{self.studio_url}/api/auth/register", {
+            "use_oauth_profile": True, "oauth_link_id": pending["id"],
+        })
+        self.assertEqual(st, 201, result.get("error"))
+        self.assertEqual(result["user"]["auth_source"], "oauth")
+        self.assertFalse(result["user"]["has_local_password"])
+
+    def test_first_login_register_and_bind_then_return(self) -> None:
+        self._configure_linking()
+        browser = _BrowserSession()
+        self.assertEqual(self._run_oauth_flow(browser, "101"), (302, "/#/agent?oauth_link=1"))
+        pending = self._pending(browser)
+        self.assertEqual(self._pending(browser)["id"], pending["id"])
+        self.assertFalse(pending["quick_register"])
+        self.assertEqual(pending["name"], "newapi_alice")
+        with self.auth_db._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 1)
+            encrypted = conn.execute("SELECT payload_enc FROM pending_oauth_links").fetchone()[0]
+            self.assertTrue(encrypted.startswith("v1:"))
+        form = {"username": "local_alice", "password": "ExamplePass#2030", "oauth_link_id": pending["id"]}
+        url = f"{self.studio_url}/api/auth/register"
+        st, _ = browser.json_req("POST", url, {**form, "use_oauth_profile": True})
+        self.assertEqual(st, 400)
+        st, data = browser.json_req("POST", url, form)
+        self.assertEqual(st, 201, data.get("error"))
+        self.assertEqual(data["user"]["auth_source"], "both")
+        uid = data["user"]["id"]
+        self.assertTrue(self.auth_db.get_user_oauth_identity(uid))
+        self.assertFalse(any(c.name == "xiaoan_oauth_link" for c in browser.jar))
+        st, quota = browser.json_req("GET", f"{self.studio_url}/api/user/newapi/quota?refresh=1")
+        self.assertEqual(st, 200)
+        self.assertTrue(quota["bound"])
+        second = _BrowserSession()
+        self.assertEqual(self._run_oauth_flow(second, "101", include_panel_token=False), (302, "/#/agent"))
+        self.assertEqual(second.json_req("GET", f"{self.studio_url}/api/auth/status")[1]["user"]["id"], uid)
+        st, account = _BrowserSession().json_req("POST", f"{self.studio_url}/api/auth/login", {
+            "username": form["username"], "password": form["password"],
+        })
+        self.assertEqual((st, account["user"]["id"]), (200, uid))
+
+    def test_bind_existing_requires_confirmation_and_preserves_other_links(self) -> None:
+        self._configure_linking(quick=True)
+        account = {"username": "newapi_alice", "password": "ExamplePass#2030"}
+        st, data = _BrowserSession().json_req("POST", f"{self.studio_url}/api/auth/register", account)
+        self.assertEqual(st, 201)
+        uid = data["user"]["id"]
+        browser = _BrowserSession()
+        self.assertEqual(self._run_oauth_flow(browser, "101"), (302, "/#/agent?oauth_link=1"))
+        pending = self._pending(browser)
+        self.assertIsNone(self.auth_db.get_user_oauth_identity(uid))
+        url = f"{self.studio_url}/api/auth/login"
+        form = {**account, "oauth_link_id": pending["id"]}
+        self.assertEqual(browser.json_req("POST", url, {**form, "password": "wrong"})[0], 400)
+        self.assertIsNone(self.auth_db.get_user_oauth_identity(uid))
+        st, linked = browser.json_req("POST", url, form)
+        self.assertEqual((st, linked["user"]["id"]), (200, uid))
+        self.assertEqual(linked["user"]["auth_source"], "both")
+        original = self.auth_db.get_user_oauth_identity(uid)["subject"]
+        other = _BrowserSession()
+        self.assertEqual(self._run_oauth_flow(other, "202"), (302, "/#/agent?oauth_link=1"))
+        other_id = self._pending(other)["id"]
+        st, _ = other.json_req("POST", url, {**account, "oauth_link_id": other_id})
+        self.assertEqual(st, 400)
+        self.assertEqual(self.auth_db.get_user_oauth_identity(uid)["subject"], original)
+        self.assertEqual(self._pending(other)["id"], other_id)
+
+    def test_link_registration_policy_cancel_expiry_and_atomic_conflict(self) -> None:
+        actor = self._configure_linking(quick=True)
+        browser = _BrowserSession()
+        self._run_oauth_flow(browser, "101")
+        link_id = self._pending(browser)["id"]
+        url = f"{self.studio_url}/api/auth/register"
+        form = {"use_oauth_profile": True, "oauth_link_id": link_id}
+        self.auth_db.update_system_settings(actor, {"registration_mode": "closed"})
+        self.assertEqual(browser.json_req("POST", url, form)[0], 400)
+        self.auth_db.update_system_settings(actor, {"registration_mode": "invite", "captcha_on_register": True})
+        self.assertEqual(browser.json_req("POST", url, form)[0], 400)
+        self.auth_db.update_system_settings(actor, {"captcha_on_register": False})
+        self.assertEqual(browser.json_req("POST", url, form)[0], 400)
+        code = self.auth_db.create_invite(actor, {"max_uses": 1})["code"]
+        self.assertEqual(browser.json_req("POST", url, {**form, "invite_code": code})[0], 201)
+        self.assertEqual(self.auth_db.list_invites()[0]["used_count"], 1)
+        self.auth_db.update_system_settings(actor, {"registration_mode": "open"})
+        pending = _BrowserSession()
+        self._run_oauth_flow(pending, "202")
+        self.assertTrue(self._pending(pending))
+        self.assertEqual(pending.json_req("POST", f"{self.studio_url}/api/auth/oauth/cancel", {})[0], 200)
+        self.assertFalse(pending.json_req("GET", f"{self.studio_url}/api/auth/status")[1]["oauth_pending"])
+        self._run_oauth_flow(pending, "202", include_panel_token=False)
+        expired_id = self._pending(pending)["id"]
+        with self.auth_db._connect() as conn:
+            conn.execute("UPDATE pending_oauth_links SET expires_at=0")
+        self.assertEqual(pending.json_req("POST", url, {**form, "oauth_link_id": expired_id})[0], 400)
+        self._run_oauth_flow(pending, "202", include_panel_token=False)
+        stale_id = self._pending(pending)["id"]
+        winner = _BrowserSession()
+        _, loc = self._run_oauth_flow(winner, "202", include_panel_token=False)
+        self._confirm_quick_signup(winner, loc)
+        self.assertEqual(pending.json_req("POST", url, {**form, "oauth_link_id": stale_id})[0], 400)
+        with self.auth_db._connect() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM users").fetchone()[0], 3)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM user_oauth_identities").fetchone()[0], 2)
+
     def test_scoped_panel_token_is_reused_only_for_its_main_site_account(self) -> None:
         admin = _BrowserSession()
-        st, _ = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
+        st, created = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
             "username": "admin_main",
             "password": "AdminMainPass#2026",
         })
         self.assertEqual(st, 201)
+        self.auth_db.update_system_settings(created["user"], {"captcha_on_register": False})
         st, _ = admin.json_req("POST", f"{self.studio_url}/api/admin/oauth-config", {
             "oauth_enabled": True,
             "oauth_provider_name": "小安主站",
@@ -429,7 +560,7 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.assertIn("个人 → 安全与访问 → 访问令牌", first_page)
         st, first_location = self._approve_oauth_consent(alice, nonce, "101")
         self.assertEqual(st, 302)
-        self.assertNotIn("oauth_error=", first_location)
+        self._confirm_quick_signup(alice, first_location)
 
         conn = sqlite3.connect(self.idp_store.db_path)
         try:
@@ -553,12 +684,13 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
     def test_oauth_login_quota_token_import_profile_and_isolation(self) -> None:
         # 1. Admin initializes studio and configures OAuth provider
         admin = _BrowserSession()
-        st, _ = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
+        st, created = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
             "username": "admin_main",
             "password": "AdminMainPass#2026",
         })
         self.assertEqual(st, 201)
 
+        self.auth_db.update_system_settings(created["user"], {"captcha_on_register": False})
         st, ocfg = admin.json_req("POST", f"{self.studio_url}/api/admin/oauth-config", {
             "oauth_enabled": True,
             "oauth_provider_name": "小安主站",
@@ -578,11 +710,11 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(pub_st["oauth_enabled"])
 
-        # 2. Alice signs in via OAuth 2.0 + PKCE (auto-provisions ordinary user)
+        # 2. Alice signs in via OAuth 2.0 + PKCE (confirms quick registration)
         alice = _BrowserSession()
         cb_st, cb_loc = self._run_oauth_flow(alice, "101", action="login")
         self.assertEqual(cb_st, 302)
-        self.assertEqual(cb_loc, "/#/agent")
+        self._confirm_quick_signup(alice, cb_loc)
 
         st, me_a = alice.json_req("GET", f"{self.studio_url}/api/auth/me")
         self.assertEqual(st, 200)
@@ -667,7 +799,7 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         bob = _BrowserSession()
         cb_st_b, cb_loc_b = self._run_oauth_flow(bob, "202", action="login")
         self.assertEqual(cb_st_b, 302)
-        self.assertEqual(cb_loc_b, "/#/agent")
+        self._confirm_quick_signup(bob, cb_loc_b)
         st, me_b = bob.json_req("GET", f"{self.studio_url}/api/auth/me")
         bob.csrf_token = me_b["csrf_token"]
 
@@ -695,11 +827,12 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.mock_newapi.modern_refresh_only = True
 
         admin = _BrowserSession()
-        st, _ = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
+        st, created = admin.json_req("POST", f"{self.studio_url}/api/auth/setup", {
             "username": "admin_modern",
             "password": "AdminModern#2026",
         })
         self.assertEqual(st, 201)
+        self.auth_db.update_system_settings(created["user"], {"captcha_on_register": False})
         st, _ = admin.json_req("POST", f"{self.studio_url}/api/admin/oauth-config", {
             "oauth_enabled": True,
             "oauth_provider_name": "小安主站",
@@ -765,7 +898,7 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         cb_url = hdrs2["location"]
         st, _, hdrs3 = alice.req("GET", cb_url)
         self.assertEqual(st, 302)
-        self.assertEqual(hdrs3.get("location"), "/#/agent")
+        self._confirm_quick_signup(alice, hdrs3.get("location", ""))
 
         st, me_a = alice.json_req("GET", f"{self.studio_url}/api/auth/me")
         self.assertEqual(st, 200)

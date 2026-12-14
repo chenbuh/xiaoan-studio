@@ -1306,7 +1306,7 @@ class Library:
         with self.lock:
             idx = next((i for i, it in enumerate(self.items) if it.get("id") == item_id), -1)
             if idx < 0:
-                raise ValueError("找不到要更新的提示词卡片")
+                raise ValueError("找不到要更新的提示词模板")
             current = dict(self.items[idx])
             old_hash = clean(current.get("cover_hash"))
             merged = {
@@ -5616,6 +5616,20 @@ class Handler(BaseHTTPRequestHandler):
             return f"xiaoan_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT{secure}"
         return f"xiaoan_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={AuthDB.SESSION_TTL_SECONDS}{secure}"
 
+    def _oauth_link_ticket(self) -> str:
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except Exception:
+            return ""
+        cookie = jar.get("xiaoan_oauth_link")
+        return cookie.value if cookie else ""
+
+    def _oauth_link_cookie(self, ticket: str = "") -> str:
+        secure = "; Secure" if self._is_https_request() else ""
+        ttl = AuthDB.OAUTH_LINK_TTL if ticket else 0
+        return f"xiaoan_oauth_link={ticket}; Path=/api/auth/; HttpOnly; SameSite=Lax; Max-Age={ttl}{secure}"
+
     def _oauth_state_cookie_from_headers(self) -> str:
         raw_cookie = self.headers.get("Cookie", "")
         if not raw_cookie:
@@ -5794,14 +5808,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(HTTPStatus.NOT_FOUND)
 
-    def json_response(self, payload: object, status: int = 200, *, set_cookie: str | None = None) -> None:
+    def json_response(self, payload: object, status: int = 200, *, set_cookie: str | list[str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store, private")
         if set_cookie:
-            self.send_header("Set-Cookie", set_cookie)
+            for cookie in ([set_cookie] if isinstance(set_cookie, str) else set_cookie):
+                self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
@@ -6122,6 +6137,8 @@ class Handler(BaseHTTPRequestHandler):
                     })
                 else:
                     status.update({"authenticated": False, "user": None, "csrf_token": ""})
+                    if status["oauth_enabled"]:
+                        status["oauth_pending"] = db.pending_oauth_link(self._oauth_link_ticket())
                 self.json_response(status); return
 
             if parsed_path.path == "/api/auth/captcha":
@@ -6158,7 +6175,10 @@ class Handler(BaseHTTPRequestHandler):
                     code_challenge=challenge,
                     scopes=cfg["oauth_scopes"],
                 )
-                self._redirect_response(target_url, cookies=[self._oauth_state_cookie_header(raw_state)])
+                db.cancel_oauth_link(self._oauth_link_ticket())
+                self._redirect_response(target_url, cookies=[
+                    self._oauth_link_cookie(), self._oauth_state_cookie_header(raw_state)
+                ])
                 return
 
             if parsed_path.path == "/api/auth/oauth/callback":
@@ -6188,6 +6208,8 @@ class Handler(BaseHTTPRequestHandler):
 
                 try:
                     cfg = db.get_oauth_config(include_secret=True)
+                    if not cfg["oauth_enabled"] or not cfg["has_client_secret"]:
+                        raise ValueError("主站授权登录已关闭")
                     endpoints = cfg["derived_endpoints"]
                     tok_res = exchange_code_for_token(
                         token_url=endpoints["token_url"],
@@ -6220,6 +6242,20 @@ class Handler(BaseHTTPRequestHandler):
                             ip=client_ip,
                         )
                         self._redirect_response("/#/profile?oauth_bound=1", cookies=[clear_state_ck])
+                        return
+
+                    ticket = db.prepare_oauth_link(
+                        provider=state_ctx["provider"], userinfo=uinfo, token_payload=tok_res,
+                        quota_snapshot=quota_snap, cfg=cfg,
+                    )
+                    if ticket:
+                        if self._current_session():
+                            db.cancel_oauth_link(ticket)
+                            raise ValueError("当前已登录，请从个人资料页发起绑定")
+                        self._redirect_response(
+                            "/#/agent?oauth_link=1",
+                            cookies=[clear_state_ck, self._oauth_link_cookie(ticket)],
+                        )
                         return
 
                     user_obj = db.complete_oauth_login_or_bind(
@@ -6479,7 +6515,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(ws.storage_snapshot()); return
             if parsed_path.path == "/api/prompts/export":
                 if db is not None and session and session["user"]["role"] != "admin":
-                    self.json_response({"error": "仅管理员可导出全站提示词集"}, HTTPStatus.FORBIDDEN); return
+                    self.json_response({"error": "仅管理员可导出全站提示词模板"}, HTTPStatus.FORBIDDEN); return
                 self.json_response(self.server.library.export_payload()); return
             if parsed_path.path == "/api/prompts/cover":
                 q_cover = parse_qs(parsed_path.query)
@@ -6865,6 +6901,24 @@ class Handler(BaseHTTPRequestHandler):
                         set_cookie=self._session_cookie_header(sess["token"]),
                     ); return
 
+                if path == "/api/auth/oauth/cancel":
+                    db.cancel_oauth_link(self._oauth_link_ticket())
+                    self.json_response({"ok": True}, set_cookie=self._oauth_link_cookie())
+                    return
+
+                oauth_link = None
+                if path in {"/api/auth/login", "/api/auth/register"}:
+                    ticket = self._oauth_link_ticket()
+                    if "oauth_link_id" in payload:
+                        request_id = clean(payload.get("oauth_link_id"))
+                        if not ticket or not request_id:
+                            raise ValueError("绑定请求已过期，请重新授权")
+                        if self._current_session():
+                            raise ValueError("当前已登录，请刷新后从个人资料页绑定")
+                        oauth_link = (ticket, request_id)
+                    elif db.pending_oauth_link(ticket):
+                        raise ValueError("主站授权待确认，请刷新页面完成绑定或取消授权")
+
                 if path == "/api/auth/login":
                     user = db.authenticate(
                         username=payload.get("username"),
@@ -6873,10 +6927,12 @@ class Handler(BaseHTTPRequestHandler):
                         captcha_answer=payload.get("captcha_answer", ""),
                         ip=client_ip,
                     )
+                    if oauth_link:
+                        user = db.link_authenticated_user(user["id"], *oauth_link, ip=client_ip)
                     sess = db.create_session(user["id"], ip=client_ip, user_agent=self.headers.get("User-Agent", ""))
                     self.json_response(
                         {"user": user, "csrf_token": sess["csrf_token"]},
-                        set_cookie=self._session_cookie_header(sess["token"]),
+                        set_cookie=[self._oauth_link_cookie(), self._session_cookie_header(sess["token"])],
                     ); return
 
                 if path == "/api/auth/register":
@@ -6884,6 +6940,8 @@ class Handler(BaseHTTPRequestHandler):
                         username=payload.get("username"),
                         password=payload.get("password"),
                         invite_code=payload.get("invite_code", ""),
+                        oauth_link=oauth_link,
+                        use_oauth_profile=payload.get("use_oauth_profile") is True,
                         captcha_id=payload.get("captcha_id", ""),
                         captcha_answer=payload.get("captcha_answer", ""),
                         ip=client_ip,
@@ -6892,7 +6950,7 @@ class Handler(BaseHTTPRequestHandler):
                     self.json_response(
                         {"user": user, "csrf_token": sess["csrf_token"]},
                         HTTPStatus.CREATED,
-                        set_cookie=self._session_cookie_header(sess["token"]),
+                        set_cookie=[self._oauth_link_cookie(), self._session_cookie_header(sess["token"])],
                     ); return
 
                 if path == "/api/auth/logout":
@@ -7102,7 +7160,7 @@ class Handler(BaseHTTPRequestHandler):
                 # Enforce admin-only direct Prompt Library mutations
                 if path in {"/api/prompts", "/api/prompts/update", "/api/prompts/delete", "/api/prompts/import", "/api/prompts/reset-starters", "/api/system/update"}:
                     if not is_admin:
-                        self.json_response({"error": "普通用户请使用「申请投稿」加入提示词集，仅管理员可直接修改"}, HTTPStatus.FORBIDDEN); return
+                        self.json_response({"error": "仅管理员可直接修改提示词模板，普通用户请点击「投稿模板」提交审核"}, HTTPStatus.FORBIDDEN); return
 
             if path == "/api/refresh":
                 self.server.library.load()

@@ -50,7 +50,7 @@ STEP_DEFS: tuple[dict[str, Any], ...] = (
         "id": "prompt",
         "kind": "prompt",
         "title": "提示词",
-        "description": "确定创作方向：直接输入，或从提示词集挑一条",
+        "description": "确定创作方向：直接输入，或选择一个提示词模板",
         "prerequisites": (),
         "optional": False,
     },

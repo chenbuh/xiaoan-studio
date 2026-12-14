@@ -5,7 +5,7 @@
       <div>
         <h2 style="margin: 0; font-size: 18px; font-weight: 700">管理员后台</h2>
         <p style="margin: 2px 0 0; font-size: 12px; color: var(--st-text-3)">
-          用户管理 · 提示词投稿审核 · 2天自动清理与管理员永久豁免策略 · 安全审计
+          用户管理 · 模板投稿审核 · 2天自动清理与管理员永久豁免策略 · 安全审计
         </p>
       </div>
       <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
@@ -226,7 +226,7 @@
           aria-label="投稿状态筛选"
           @update:model-value="subStatusFilter = String($event); loadSubmissions()"
         />
-        <span style="font-size: 12px; color: var(--st-text-3)">通过后将立即发布到全站提示词集（封面永久保留），拒绝可填写退回说明。</span>
+        <span style="font-size: 12px; color: var(--st-text-3)">通过后将立即发布到「提示词模板」（封面永久保留），拒绝可填写退回说明。</span>
       </div>
 
       <div v-if="!submissions.length" class="ka-admin-card" style="text-align: center; color: var(--st-text-3); padding: 28px">
@@ -260,7 +260,7 @@
             <textarea v-model="subEdits[sub.id]!.prompt" class="ka-input" rows="3" />
             <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
               <input v-model="subEdits[sub.id]!.review_note" class="ka-input" style="flex: 1; min-width: 180px" placeholder="审核备注 / 拒绝原因（可选）" />
-              <button type="button" class="ka-btn sm primary" @click="approveSubmission(sub.id)">通过并加入提示词集</button>
+              <button type="button" class="ka-btn sm primary" @click="approveSubmission(sub.id)">通过并发布模板</button>
               <button type="button" class="ka-btn sm danger" @click="rejectSubmission(sub.id)">拒绝</button>
             </div>
           </template>
@@ -336,7 +336,7 @@
       <div class="ka-admin-card" style="display: grid; gap: 10px">
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px">
           <div style="display: grid; gap: 3px">
-            <strong style="font-size: 13px">提示词集封面 WebP 双规格压缩与去重优化</strong>
+            <strong style="font-size: 13px">提示词模板封面 WebP 双规格压缩与去重优化</strong>
             <span style="font-size: 12px; color: var(--st-text-3)">
               新上传与审核通过的封面会自动生成 480px 瀑布流缩略图与 1440px 高清 WebP 详情图并按内容 SHA-256 去重。
             </span>
@@ -491,7 +491,7 @@
           <div style="display: flex; gap: 14px; flex-wrap: wrap; font-size: 12.5px">
             <label style="display: inline-flex; align-items: center; gap: 6px">
               <input type="checkbox" v-model="oauthForm.oauth_auto_register" />
-              <span>首次 OAuth 登录自动建号</span>
+              <span>允许首次 OAuth 登录用主站资料快捷注册并绑定</span>
             </label>
             <label style="display: inline-flex; align-items: center; gap: 6px">
               <input type="checkbox" v-model="oauthForm.oauth_allow_token_sync" />
@@ -867,7 +867,7 @@ async function approveSubmission(id: string) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, ...patch }),
     })
-    emit('notify', 'success', '已通过并收录至全站提示词集')
+    emit('notify', 'success', '已审核通过并发布到「提示词模板」')
     emit('refresh-auth')
     await loadSubmissions()
     await loadDashboard()

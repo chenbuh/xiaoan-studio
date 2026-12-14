@@ -1,9 +1,9 @@
 <template>
   <Transition name="ka-dialog">
     <div v-if="open" class="ka-backdrop" @mousedown.self="$emit('close')">
-      <section class="ka-modal" style="max-width: 640px" role="dialog" aria-modal="true" aria-label="提示词投稿申请">
+      <section class="ka-modal" style="max-width: 640px" role="dialog" aria-modal="true" aria-label="提示词模板投稿">
         <header class="ka-modal-head">
-          <strong style="font-size: 15px">提示词集投稿与审核进度</strong>
+          <strong style="font-size: 15px">模板投稿与审核进度</strong>
           <button type="button" class="ka-icon-btn" title="关闭" @click="$emit('close')">
             <Icon icon="lucide:x" width="15" height="15" />
           </button>
@@ -13,7 +13,7 @@
           <SegmentedTabs
             :model-value="tab"
             :options="[
-              { value: 'submit', label: '申请投稿' },
+              { value: 'submit', label: '投稿模板' },
               { value: 'mine', label: `我的投稿 (${mySubmissions.length})` },
             ]"
             variant="capsule"
@@ -25,7 +25,7 @@
 
         <form v-if="tab === 'submit'" class="ka-modal-main" style="display: grid; gap: 12px" @submit.prevent="submitForm">
           <div style="font-size: 12px; color: var(--st-text-3); padding: 8px 10px; border-radius: 9px; background: var(--st-inset)">
-            普通用户提交的提示词需经管理员审核通过后才会加入全站提示词集。投稿封面会独立保存至审核区，不受个人作品到期自动清理影响。
+            管理员审核通过后，全站用户可在「提示词模板」中查看并使用你的投稿。投稿封面会独立保存至审核区，不受个人作品到期自动清理影响。
           </div>
 
           <div class="ka-field-row" style="gap: 10px">
@@ -189,7 +189,7 @@ watch(() => props.open, (isOpen) => {
   tab.value = props.initialTab || 'submit'
   applyPrefill()
   void loadMySubmissions()
-})
+}, { immediate: true })
 
 async function loadMySubmissions() {
   loadingList.value = true

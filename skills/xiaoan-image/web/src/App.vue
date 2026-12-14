@@ -861,12 +861,12 @@
                     v-if="form.prompt.trim()"
                     type="button"
                     class="ka-link"
-                    title="将当前画面提示词保存到我的提示词集"
+                    :title="promptTemplateHint"
                     @click="openPromptEditorFromWorkbench('image')"
                   >
-                    存为词卡
+                    {{ promptTemplateAction }}
                   </button>
-                  <button type="button" class="ka-link" @click="switchView('prompts')">提示词集 ↗</button>
+                  <button type="button" class="ka-link" @click="switchView('prompts')">提示词模板 ↗</button>
                 </div>
               </div>
               <PromptMentionPopover
@@ -1834,12 +1834,12 @@
                     type="button"
                     class="ka-link"
                     style="font-size: 11.5px"
-                    title="将当前视频描述保存到我的提示词集"
+                    :title="promptTemplateHint"
                     @click="openPromptEditorFromWorkbench('video')"
                   >
-                    存为词卡
+                    {{ promptTemplateAction }}
                   </button>
-                  <button type="button" class="ka-link" style="font-size: 11.5px" @click="switchView('prompts')">提示词集 ↗</button>
+                  <button type="button" class="ka-link" style="font-size: 11.5px" @click="switchView('prompts')">提示词模板 ↗</button>
                 </div>
               </div>
               <textarea v-if="isHappyWan || isSdjVideo || isH3Video" v-model="videoForm.prompt" class="ka-input" rows="4" :aria-label="isH3Video ? 'MiniMax-H3 视频提示词' : (isSdjVideo ? 'SDJ 视频提示词' : 'HappyWan 提示词')"
@@ -2708,7 +2708,7 @@
           @open-tasks="taskCenterOpen = true"
         />
 
-        <!-- ---------- PAGE 4: 我的提示词集 (Owned Plain-Text Library + AI Prompt Assistant) ---------- -->
+        <!-- ---------- PAGE 4: 提示词模板与 AI 提示词助手 ---------- -->
         <section v-else-if="activeView === 'prompts'" key="prompts" class="ka-hub-page">
           <div class="ka-hub-inner">
             <!-- AI Prompt Assistant Bar (Uses User's Active Chat Model) -->
@@ -2759,7 +2759,7 @@
                   <strong style="font-size: 12.5px">{{ promptSkillResult.title || 'AI 定制提示词' }}</strong>
                   <div style="display: inline-flex; gap: 6px; flex-wrap: wrap">
                     <button type="button" class="ka-btn sm" @click="copyPrompt(promptSkillResult.prompt)">复制</button>
-                    <button type="button" class="ka-btn sm" @click="saveCraftedPromptToLibrary()">{{ isAdmin ? '存入我的词库' : '申请投稿' }}</button>
+                    <button type="button" class="ka-btn sm" :title="promptTemplateHint" @click="saveCraftedPromptToLibrary()">{{ promptTemplateAction }}</button>
                     <button v-if="promptSkillMedia === 'video'" type="button" class="ka-btn sm primary" @click="applyCraftedPromptToVideo(promptSkillResult.prompt)">带入生视频</button>
                     <button v-else type="button" class="ka-btn sm primary" @click="applyCraftedPromptToImage(promptSkillResult)">带入生图</button>
                   </div>
@@ -2771,7 +2771,7 @@
             <div class="ka-search-row">
               <div class="ka-search-input-wrap">
                 <Icon icon="lucide:search" width="15" height="15" style="color: var(--st-text-3)" />
-                <input v-model="filters.keyword" type="search" placeholder="搜索我的提示词标题、正文或标签…" />
+                <input v-model="filters.keyword" type="search" placeholder="搜索模板标题、正文或标签…" />
                 <button v-if="hasFilters" type="button" class="ka-link" @click="clearFilters">清除</button>
               </div>
 
@@ -2790,7 +2790,7 @@
                 <template v-if="isAdmin">
                   <button type="button" class="ka-btn sm primary" @click="openPromptEditor(null)">
                     <Icon icon="lucide:plus" width="13" height="13" />
-                    <span>新建提示词</span>
+                    <span>新建模板</span>
                   </button>
                   <button type="button" class="ka-btn sm" @click="promptImportInput?.click()">
                     <Icon icon="lucide:upload" width="13" height="13" />
@@ -2810,7 +2810,7 @@
                 <template v-else>
                   <button type="button" class="ka-btn sm primary" @click="openPromptSubmission(null, 'submit')">
                     <Icon icon="lucide:send" width="13" height="13" />
-                    <span>申请投稿到提示词集</span>
+                    <span>投稿模板</span>
                   </button>
                   <button type="button" class="ka-btn sm" @click="openPromptSubmission(null, 'mine')">
                     <span>我的投稿</span>
@@ -2866,7 +2866,7 @@
                     </div>
                     <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap">
                       <small style="font-size: 11px; color: var(--st-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; max-width: 100%">
-                        <span>{{ [item.category, item.image_model].filter(Boolean).join(' · ') || '自有词库' }}</span>
+                        <span>{{ [item.category, item.image_model].filter(Boolean).join(' · ') || '提示词模板' }}</span>
                         <span
                           v-if="item.author"
                           :title="`投稿人：${item.author}`"
@@ -2891,17 +2891,17 @@
               v-else-if="!loadingPrompts"
               style="padding: 36px 20px; border-radius: 14px; border: 1px dashed var(--st-border); text-align: center; display: grid; gap: 10px; justify-items: center; color: var(--st-text-2)"
             >
-              <strong>{{ hasFilters ? '没有匹配的提示词卡片' : '你的提示词集目前为空' }}</strong>
+              <strong>{{ hasFilters ? '没有匹配的提示词模板' : '暂无提示词模板' }}</strong>
               <span style="font-size: 12.5px; color: var(--st-text-3)">
-                {{ hasFilters ? '可以尝试更换关键词、分类，或清除筛选条件。' : (isAdmin ? '点击上方「新建提示词」、导入 JSON，或恢复内置示例快速开始。' : '当前提示词集为空，您可以点击「申请投稿到提示词集」提交优质提示词。') }}
+                {{ hasFilters ? '可以尝试更换关键词、分类，或清除筛选条件。' : (isAdmin ? '点击上方「新建模板」、导入 JSON，或恢复内置示例快速开始。' : '点击「投稿模板」分享提示词，审核通过后全站用户可使用。') }}
               </span>
               <div style="display: flex; gap: 8px; flex-wrap: wrap">
                 <button v-if="hasFilters" type="button" class="ka-btn sm" @click="clearFilters">清除筛选</button>
                 <template v-if="isAdmin">
-                  <button type="button" class="ka-btn sm primary" @click="openPromptEditor(null)">+ 新建提示词</button>
+                  <button type="button" class="ka-btn sm primary" @click="openPromptEditor(null)">+ 新建模板</button>
                   <button type="button" class="ka-btn sm" @click="resetStarterPrompts">恢复 8 条示例</button>
                 </template>
-                <button v-else type="button" class="ka-btn sm primary" @click="openPromptSubmission(null, 'submit')">+ 申请投稿</button>
+                <button v-else type="button" class="ka-btn sm primary" @click="openPromptSubmission(null, 'submit')">+ 投稿模板</button>
               </div>
             </div>
 
@@ -3182,7 +3182,7 @@
             <img v-else-if="selectedImage.url" :src="selectedImage.url" :alt="selectedImage.name" referrerpolicy="no-referrer" />
             <div v-else style="display: grid; place-items: center; color: var(--st-text-3); gap: 8px; padding: 32px; text-align: center">
               <Icon :icon="selectedImage.media_type === 'video' ? 'lucide:clapperboard' : 'lucide:sparkles'" width="28" height="28" />
-              <span style="font-size: 12.5px">暂无封面图，可点击右侧「编辑词卡」上传封面</span>
+              <span style="font-size: 12.5px">{{ isAdmin && imageViewerSource === 'prompt' ? '暂无封面图，可通过「编辑模板」上传' : '暂无封面图' }}</span>
             </div>
           </div>
 
@@ -3277,7 +3277,7 @@
                 </button>
                 <div v-if="isAdmin" style="display: flex; gap: 8px">
                   <button type="button" class="ka-btn" style="flex: 1" @click="editPromptFromViewer()">
-                    <Icon icon="lucide:pencil" width="14" height="14" />编辑词卡
+                    <Icon icon="lucide:pencil" width="14" height="14" />编辑模板
                   </button>
                   <button type="button" class="ka-btn danger" @click="deletePromptFromViewer()">
                     <Icon icon="lucide:trash-2" width="14" height="14" />删除
@@ -3370,8 +3370,8 @@
                 >
                   <Icon icon="lucide:download" width="14" height="14" />下载原文件
                 </a>
-                <button v-if="selectedImage.prompt" type="button" class="ka-btn" @click="saveGalleryAssetAsPrompt(selectedImage)">
-                  <Icon icon="lucide:bookmark-plus" width="14" height="14" />{{ isAdmin ? '存为词卡' : '投稿词库' }}
+                <button v-if="selectedImage.prompt" type="button" class="ka-btn" :title="promptTemplateHint" @click="saveGalleryAssetAsPrompt(selectedImage)">
+                  <Icon icon="lucide:bookmark-plus" width="14" height="14" />{{ promptTemplateAction }}
                 </button>
                 <button type="button" class="ka-btn danger" title="删除作品" @click="runGalleryAction('delete', selectedImage.id)">
                   <Icon icon="lucide:trash-2" width="14" height="14" />删除
@@ -3837,6 +3837,8 @@ const approvalStorageKey = 'xiaoan-studio-agent-approval-v1'
 const activeViewStorageKey = 'xiaoan-studio-active-view-v1'
 const WORKSPACE_VIEWS: readonly WorkspaceView[] = ['agent', 'create', 'video', 'flow', 'prompts', 'gallery', 'admin', 'profile']
 
+// Read callback hints before persistActiveView normalizes the hash.
+const oauthReturn = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.hash.split('?')[1] || '')
 const authChecked = ref(false)
 const authRequired = ref(false)
 const authStatus = reactive<AuthStatus>({
@@ -3854,6 +3856,8 @@ const currentUser = ref<Record<string, any> | null>(null)
 const mainSiteQuota = ref<any>(null)
 const pendingSubmissions = ref(0)
 const isAdmin = computed(() => !authRequired.value || currentUser.value?.role === 'admin')
+const promptTemplateAction = computed(() => isAdmin.value ? '保存为模板' : '投稿模板')
+const promptTemplateHint = computed(() => isAdmin.value ? '将当前提示词保存为可重复使用的模板' : '提交后由管理员审核，通过后全站用户可使用此模板')
 const siteTitle = computed(() => authStatus.site_title || '小安工作台')
 const siteAnnouncement = computed(() => authStatus.announcement || '')
 
@@ -3965,7 +3969,7 @@ const headerNavOptions = computed<TabOption<WorkspaceView>[]>(() => [
   { value: 'create', label: '图片', icon: 'lucide:image' },
   { value: 'video', label: '视频', icon: 'lucide:clapperboard' },
   { value: 'flow', label: '创作流程', icon: 'lucide:route' },
-  { value: 'prompts', label: '提示词集', icon: 'lucide:book-open' },
+  { value: 'prompts', label: '提示词模板', icon: 'lucide:book-open' },
   { value: 'gallery', label: '作品归档', icon: 'lucide:layers' },
   ...(authRequired.value && isAdmin.value
     ? [{ value: 'admin' as WorkspaceView, label: '管理后台', icon: 'lucide:shield', dot: pendingSubmissions.value > 0 }]
@@ -3989,7 +3993,7 @@ const mobileHeaderTitle = computed(() => {
   if (activeView.value === 'create') return '图片创作'
   if (activeView.value === 'video') return '视频创作'
   if (activeView.value === 'flow') return '创作流程'
-  if (activeView.value === 'prompts') return '提示词集'
+  if (activeView.value === 'prompts') return '提示词模板'
   if (activeView.value === 'admin') return '管理后台'
   return '作品归档'
 })
@@ -9600,6 +9604,7 @@ function openPromptEditorFromWorkbench(mediaType: 'image' | 'video') {
 
 function saveGalleryAssetAsPrompt(asset: GalleryItem) {
   if (!asset?.prompt) return
+  closeImageViewer()
   const mtype: 'image' | 'video' = asset.media_type === 'video' ? 'video' : 'image'
   if (!isAdmin.value) {
     openPromptSubmission({
@@ -9643,7 +9648,7 @@ async function savePromptEditor(payload: Record<string, any>) {
       selectedImage.value.model = res.item.image_model || ''
     }
     await resetPrompts()
-    showToast('success', payload.id ? '已保存提示词修改' : '已添加到我的提示词集')
+    showToast('success', payload.id ? '已更新提示词模板' : '已保存为提示词模板')
   } catch (error: any) {
     showToast('error', error.message)
   } finally {
@@ -9653,8 +9658,8 @@ async function savePromptEditor(payload: Record<string, any>) {
 
 async function deletePromptCard(item: Prompt) {
   const ok = await requestConfirmation({
-    title: '删除提示词卡片',
-    message: `确定从我的词库中删除「${item.title}」吗？`,
+    title: '删除提示词模板',
+    message: `确定删除提示词模板「${item.title}」吗？`,
     confirmLabel: '确认删除',
     tone: 'danger',
   })
@@ -9668,7 +9673,7 @@ async function deletePromptCard(item: Prompt) {
     if (res?.snapshot) Object.assign(library, res.snapshot)
     if (selectedImage.value?.id === item.id) closeImageViewer()
     await resetPrompts()
-    showToast('info', '已删除提示词卡片')
+    showToast('info', '已删除提示词模板')
   } catch (error: any) {
     showToast('error', error.message)
   }
@@ -9676,8 +9681,8 @@ async function deletePromptCard(item: Prompt) {
 
 async function clearAllPrompts() {
   const ok = await requestConfirmation({
-    title: '清空所有提示词',
-    message: `确定清空当前词库中的全部 ${library.prompt_count} 条提示词吗？清空后可通过导入 JSON 或「恢复示例」找回。`,
+    title: '清空提示词模板',
+    message: `确定清空全部 ${library.prompt_count} 个提示词模板吗？清空后可通过导入 JSON 或「恢复示例」找回。`,
     confirmLabel: '确认清空',
     tone: 'danger',
   })
@@ -9690,7 +9695,7 @@ async function clearAllPrompts() {
     })
     if (res?.snapshot) Object.assign(library, res.snapshot)
     await resetPrompts()
-    showToast('info', '已清空词库')
+    showToast('info', '已清空提示词模板')
   } catch (error: any) {
     showToast('error', error.message)
   }
@@ -9831,7 +9836,7 @@ async function unlockOrAdaptViewerPrompt() {
     })
     current.prompt = res.prompt
     promptViewerTwist.value = ''
-    showToast('success', `已通过 ${res.model_used || '对话模型'} 完成改写，可带入做同款或点「编辑词卡」保存`)
+    showToast('success', `已通过 ${res.model_used || '对话模型'} 完成改写，可点击「带入工作台做同款」`)
   } catch (error: any) {
     showToast('error', error.message)
   } finally {
@@ -10135,6 +10140,10 @@ async function fetchAuthStatus() {
         oauth_enabled: Boolean(st.oauth_enabled),
         oauth_provider_name: String(st.oauth_provider_name || '小安主站'),
         oauth_only_login: Boolean(st.oauth_only_login),
+        oauth_pending: st.oauth_pending || null,
+        oauth_error: oauthReturn.get('oauth_error') || (
+          oauthReturn.has('oauth_link') && !st.oauth_pending && !st.authenticated ? '绑定请求已过期，请重新使用主站登录。' : ''
+        ),
       })
       pendingSubmissions.value = Number(st.pending_submissions || 0)
       if (st.authenticated && st.user) {
@@ -10433,11 +10442,9 @@ onMounted(async () => {
     await initializeStudioData()
   }
   try {
-    const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?', 2)[1] : ''
-    const params = new URLSearchParams(hashQuery)
-    if (params.get('oauth_bound') === '1') showToast('success', '主站 OAuth 账号绑定成功')
-    const oe = params.get('oauth_error')
-    if (oe && currentUser.value) showToast('error', oe)
+    if (oauthReturn.get('oauth_bound') === '1') showToast('success', '主站 OAuth 账号绑定成功')
+    if (authStatus.oauth_error && currentUser.value) showToast('error', authStatus.oauth_error)
+    for (const key of ['oauth_bound', 'oauth_error', 'oauth_link']) oauthReturn.delete(key)
   } catch {}
   try { window.localStorage.removeItem(updateCacheKey) } catch {}
   updateStatus.latestVersion = `v${appVersion}`

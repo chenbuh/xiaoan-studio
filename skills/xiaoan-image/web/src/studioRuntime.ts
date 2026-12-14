@@ -1910,7 +1910,7 @@ class BrowserRuntime implements StudioRuntime {
     if (!id) throw new Error('缺少提示词 ID')
     const lib = await this.loadPromptLibrary()
     const idx = lib.items.findIndex((x) => x.id === id)
-    if (idx < 0) throw new Error('找不到要更新的提示词卡片')
+    if (idx < 0) throw new Error('找不到要更新的提示词模板')
     const cur = lib.items[idx]!
     const merged: Record<string, any> = {
       ...cur,

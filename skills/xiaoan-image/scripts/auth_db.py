@@ -93,6 +93,7 @@ class AuthDB:
     """Thread-safe SQLite store backing auth, encrypted settings, prompt review, cleanup, and audit logs."""
 
     SESSION_TTL_SECONDS = 7 * 86400
+    OAUTH_LINK_TTL = 600
 
     def __init__(self, data_dir: Path) -> None:
         self.data_dir = Path(data_dir).expanduser().resolve()
@@ -285,6 +286,14 @@ class AuthDB:
                     UNIQUE(provider, subject),
                     UNIQUE(user_id, provider)
                 );
+
+                CREATE TABLE IF NOT EXISTS pending_oauth_links (
+                    ticket_hash TEXT PRIMARY KEY,
+                    request_id TEXT NOT NULL,
+                    payload_enc TEXT NOT NULL,
+                    expires_at REAL NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_pending_oauth_expiry ON pending_oauth_links(expires_at);
 
                 CREATE TABLE IF NOT EXISTS oauth_states (
                     state_hash TEXT PRIMARY KEY,
@@ -754,6 +763,8 @@ class AuthDB:
         captcha_id: object = "",
         captcha_answer: object = "",
         ip: str = "",
+        oauth_link: tuple[str, str] | None = None,
+        use_oauth_profile: bool = False,
     ) -> dict[str, Any]:
         if not self.has_any_user():
             raise ValueError("系统尚未初始化管理员，请先完成管理员初始化")
@@ -767,14 +778,25 @@ class AuthDB:
             if not self.captchas.verify(str(captcha_id or ""), captcha_answer):
                 raise ValueError("图形验证码错误或已过期，请刷新重试")
 
-        clean_name = self._validate_username(username)
-        pw_hash = self.crypto.hash_password(str(password or ""))
+        if use_oauth_profile and not oauth_link:
+            raise ValueError("请先完成主站授权")
+        if not use_oauth_profile and settings.get("oauth_only_login"):
+            raise ValueError("本站未开放账号密码注册")
+        clean_name = "" if use_oauth_profile else self._validate_username(username)
+        pw_hash = "" if use_oauth_profile else self.crypto.hash_password(str(password or ""))
         code = clean(invite_code).upper()
         now = now_iso()
         now_ts = time.time()
         user_id = f"u_{secrets.token_hex(8)}"
 
         with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            pending = self._take_oauth_link(conn, *oauth_link) if oauth_link else None
+            if use_oauth_profile:
+                if not pending or not self.get_system_settings().get("oauth_auto_register"):
+                    raise ValueError("管理员已关闭主站快捷注册")
+                info = pending["userinfo"]
+                clean_name = self._next_available_username(conn, info.get("username", ""), info["sub"])
             if reg_mode == "invite":
                 if not code:
                     raise ValueError("当前仅开放邀请码注册，请填写邀请码")
@@ -799,6 +821,10 @@ class AuthDB:
                 "INSERT INTO user_preferences(user_id, auto_route_groups, preferences_json, cli_agent_paths_json, updated_at) VALUES (?, 1, '{}', '{}', ?)",
                 (user_id, now),
             )
+            if pending:
+                if use_oauth_profile:
+                    conn.execute("UPDATE users SET has_local_password=0 WHERE id=?", (user_id,))
+                self._apply_oauth_identity(conn, **pending, action="bind", bind_user_id=user_id)
             if reg_mode == "invite" and code:
                 cur = conn.execute(
                     "UPDATE invite_codes SET used_count = used_count + 1 WHERE code=? AND disabled=0 AND used_count < max_uses",
@@ -808,7 +834,8 @@ class AuthDB:
                     raise ValueError("邀请码已被用完")
 
         self.user_outputs_dir(user_id).mkdir(parents=True, exist_ok=True)
-        self.log_audit(user_id, clean_name, "auth.register", user_id, ip, {"mode": reg_mode, "invite": bool(code)})
+        self.log_audit(user_id, clean_name, "auth.oauth_register" if pending else "auth.register",
+                       user_id, ip, {"mode": reg_mode, "invite": bool(code)})
         return self.get_user_by_id(user_id)  # type: ignore[return-value]
 
     def authenticate(
@@ -1526,6 +1553,10 @@ class AuthDB:
         default_vid_days = int(settings.get("default_video_retention_days", 2) or 0)
         cleanup_starred = bool(settings.get("cleanup_starred_assets", True))
 
+        if not dry_run:
+            with self._lock, self._connect() as conn:
+                conn.execute("DELETE FROM pending_oauth_links WHERE expires_at <= ?", (time.time(),))
+
         # Layer 1 SQL filter: HARD exclusion of admin users, exempt users, and pinned assets.
         with self._lock, self._connect() as conn:
             rows = conn.execute(
@@ -2176,6 +2207,94 @@ class AuthDB:
                 return cand
         return f"{base[:20]}_{secrets.token_hex(4)}"
 
+    @staticmethod
+    def _link_context(cfg: dict[str, Any]) -> list[str]:
+        return [cfg["oauth_client_id"], cfg["derived_endpoints"]["userinfo_url"]]
+
+    def prepare_oauth_link(
+        self, *, provider: str, userinfo: dict[str, Any], token_payload: dict[str, Any],
+        quota_snapshot: dict[str, Any] | None, cfg: dict[str, Any],
+    ) -> str:
+        """Return a short-lived browser ticket only when this subject is unbound."""
+        subject = clean(userinfo.get("sub"))
+        if not subject or not token_payload.get("access_token"):
+            raise ValueError("主站授权信息不完整，请重新授权")
+        with self._lock, self._connect() as conn:
+            if conn.execute(
+                "SELECT 1 FROM user_oauth_identities WHERE provider=? AND subject=?", (provider, subject)
+            ).fetchone():
+                return ""
+            now = time.time()
+            ttl = min(self.OAUTH_LINK_TTL, int(token_payload.get("expires_in") or 86400))
+            if ttl <= 0:
+                raise ValueError("主站授权已过期，请重新登录")
+            ticket = self.crypto.generate_token()
+            key = self.crypto.hash_token(ticket)
+            payload = {
+                "provider": provider, "context": self._link_context(cfg),
+                "userinfo": {k: clean(userinfo.get(k)) for k in ("sub", "username", "display_name", "email", "group")},
+                "token_payload": {**token_payload, "issued_at": now},
+                "quota_snapshot": quota_snapshot,
+            }
+            ciphertext = self.crypto.encrypt_secret(json.dumps(payload), f"oauth_link:{key}")
+            conn.execute("DELETE FROM pending_oauth_links WHERE expires_at<=?", (now,))
+            conn.execute("INSERT INTO pending_oauth_links VALUES (?, ?, ?, ?)",
+                         (key, self.crypto.generate_token(16), ciphertext, now + ttl))
+            return ticket
+
+    def pending_oauth_link(self, ticket: str) -> dict[str, Any] | None:
+        if not ticket:
+            return None
+        key = self.crypto.hash_token(ticket)
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM pending_oauth_links WHERE ticket_hash=? AND expires_at>?",
+                               (key, time.time())).fetchone()
+        if not row:
+            return None
+        cfg = self.get_oauth_config()
+        if not cfg["oauth_enabled"]:
+            return None
+        payload = json.loads(self.crypto.decrypt_secret(row["payload_enc"], f"oauth_link:{key}"))
+        if payload["context"] != self._link_context(cfg):
+            return None
+        info = payload["userinfo"]
+        return {"id": row["request_id"], "name": info.get("username") or info.get("display_name") or "主站用户",
+                "quick_register": cfg["oauth_auto_register"], "expires_at": row["expires_at"]}
+
+    def cancel_oauth_link(self, ticket: str) -> None:
+        if ticket:
+            with self._lock, self._connect() as conn:
+                conn.execute("DELETE FROM pending_oauth_links WHERE ticket_hash=?", (self.crypto.hash_token(ticket),))
+
+    def _take_oauth_link(self, conn: sqlite3.Connection, ticket: str, request_id: str) -> dict[str, Any]:
+        # This delete and the account/identity writes share one transaction.
+        key = self.crypto.hash_token(ticket)
+        row = conn.execute(
+            "SELECT * FROM pending_oauth_links WHERE ticket_hash=? AND request_id=? AND expires_at>?",
+            (key, request_id, time.time()),
+        ).fetchone()
+        if not row:
+            raise ValueError("绑定请求已过期或已变更，请重新授权")
+        payload = json.loads(self.crypto.decrypt_secret(row["payload_enc"], f"oauth_link:{key}"))
+        cfg = self.get_oauth_config()
+        if not cfg["oauth_enabled"] or payload.pop("context") != self._link_context(cfg):
+            raise ValueError("主站登录配置已更改，请重新授权")
+        if conn.execute("SELECT 1 FROM user_oauth_identities WHERE provider=? AND subject=?",
+                        (payload["provider"], payload["userinfo"]["sub"])).fetchone():
+            raise ValueError("该主站账号已完成绑定，请重新使用主站登录")
+        conn.execute("DELETE FROM pending_oauth_links WHERE ticket_hash=?", (key,))
+        return payload
+
+    def link_authenticated_user(self, user_id: str, ticket: str, request_id: str, ip: str) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            payload = self._take_oauth_link(conn, ticket, request_id)
+            self._apply_oauth_identity(conn, **payload, action="bind", bind_user_id=user_id)
+        user = self.get_user_by_id(user_id)
+        assert user is not None
+        self.log_audit(user_id, user["username"], "auth.oauth_bind", payload["userinfo"]["sub"], ip, {})
+        return user
+
     def complete_oauth_login_or_bind(
         self,
         *,
@@ -2187,6 +2306,31 @@ class AuthDB:
         quota_snapshot: dict[str, Any] | None = None,
         ip: str = "",
     ) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            target_uid, audit_act = self._apply_oauth_identity(
+                conn, provider=provider, action=action, bind_user_id=bind_user_id,
+                userinfo=userinfo, token_payload=token_payload, quota_snapshot=quota_snapshot,
+            )
+        sub = clean(userinfo.get("sub"))
+        r_user = clean(userinfo.get("username"))
+        self.user_outputs_dir(target_uid).mkdir(parents=True, exist_ok=True)
+        user_obj = self.get_user_by_id(target_uid)
+        assert user_obj is not None
+        self.log_audit(target_uid, user_obj["username"], audit_act, sub, ip, {"provider": provider, "remote_username": r_user})
+        return user_obj
+
+    def _apply_oauth_identity(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        provider: str,
+        action: str,
+        bind_user_id: str,
+        userinfo: dict[str, Any],
+        token_payload: dict[str, Any],
+        quota_snapshot: dict[str, Any] | None = None,
+    ) -> tuple[str, str]:
         sub = clean(userinfo.get("sub"))
         if not sub:
             raise ValueError("主站用户信息缺少唯一标识 sub")
@@ -2197,107 +2341,87 @@ class AuthDB:
         access_tok = str(token_payload.get("access_token") or "")
         refresh_tok = str(token_payload.get("refresh_token") or "")
         exp_in = int(token_payload.get("expires_in") or 86400)
-        tok_exp_ts = time.time() + max(60, exp_in)
+        tok_exp_ts = float(token_payload.get("issued_at") or time.time()) + max(1, exp_in)
+        if tok_exp_ts <= time.time():
+            raise ValueError("主站授权已过期，请重新登录")
         now = now_iso()
         q_json = json.dumps(quota_snapshot or {}, ensure_ascii=False)
         q_at = now if quota_snapshot else ""
 
-        with self._lock, self._connect() as conn:
-            existing_ident = conn.execute(
-                "SELECT * FROM user_oauth_identities WHERE provider=? AND subject=?",
-                (provider, sub),
+        existing_ident = conn.execute(
+            "SELECT * FROM user_oauth_identities WHERE provider=? AND subject=?",
+            (provider, sub),
+        ).fetchone()
+
+        if action == "bind":
+            if not bind_user_id:
+                raise ValueError("未登录账号无法执行 OAuth 绑定")
+            u_row = conn.execute("SELECT * FROM users WHERE id=?", (bind_user_id,)).fetchone()
+            if not u_row or u_row["status"] != "active":
+                raise ValueError("当前账号不可用")
+            if existing_ident and existing_ident["user_id"] != bind_user_id:
+                raise ValueError("该主站账号已绑定了其他工作台账号，请勿重复绑定")
+            current = conn.execute(
+                "SELECT subject FROM user_oauth_identities WHERE user_id=? AND provider=?",
+                (bind_user_id, provider),
             ).fetchone()
-
-            if action == "bind":
-                if not bind_user_id:
-                    raise ValueError("未登录账号无法执行 OAuth 绑定")
-                u_row = conn.execute("SELECT * FROM users WHERE id=?", (bind_user_id,)).fetchone()
-                if not u_row or u_row["status"] != "active":
-                    raise ValueError("当前账号不可用")
-                if existing_ident and existing_ident["user_id"] != bind_user_id:
-                    raise ValueError("该主站账号已绑定了其他工作台账号，请勿重复绑定")
-                acc_enc = self.crypto.encrypt_secret(access_tok, f"oauth:{bind_user_id}:{provider}")
-                ref_enc = self.crypto.encrypt_secret(refresh_tok, f"oauth:{bind_user_id}:{provider}") if refresh_tok else (existing_ident["refresh_token_enc"] if existing_ident else "")
-                conn.execute(
-                    "INSERT INTO user_oauth_identities(id, user_id, provider, subject, remote_username, remote_display_name, remote_email, remote_group, access_token_enc, refresh_token_enc, token_expires_at, quota_json, quota_updated_at, bound_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT(user_id, provider) DO UPDATE SET subject=excluded.subject, remote_username=excluded.remote_username, "
-                    "remote_display_name=excluded.remote_display_name, remote_email=excluded.remote_email, remote_group=excluded.remote_group, "
-                    "access_token_enc=excluded.access_token_enc, refresh_token_enc=excluded.refresh_token_enc, token_expires_at=excluded.token_expires_at, "
-                    "quota_json=CASE WHEN excluded.quota_json!='{}' THEN excluded.quota_json ELSE user_oauth_identities.quota_json END, "
-                    "quota_updated_at=CASE WHEN excluded.quota_updated_at!='' THEN excluded.quota_updated_at ELSE user_oauth_identities.quota_updated_at END, "
-                    "updated_at=excluded.updated_at",
-                    (
-                        existing_ident["id"] if existing_ident else f"oai_{secrets.token_hex(8)}",
-                        bind_user_id,
-                        provider,
-                        sub,
-                        r_user,
-                        r_disp,
-                        r_mail,
-                        r_grp,
-                        acc_enc,
-                        ref_enc,
-                        tok_exp_ts,
-                        q_json,
-                        q_at,
-                        existing_ident["bound_at"] if existing_ident else now,
-                        now,
-                    ),
-                )
-                next_src = "both" if u_row["has_local_password"] else "oauth"
-                next_disp = u_row["display_name"] or r_disp
-                next_mail = u_row["email"] or r_mail
-                conn.execute(
-                    "UPDATE users SET auth_source=?, display_name=?, email=?, updated_at=? WHERE id=?",
-                    (next_src, next_disp, next_mail, now, bind_user_id),
-                )
-                target_uid = bind_user_id
-                audit_act = "auth.oauth_bind"
-            else:
-                if existing_ident:
-                    target_uid = existing_ident["user_id"]
-                    u_row = conn.execute("SELECT * FROM users WHERE id=?", (target_uid,)).fetchone()
-                    if not u_row or u_row["status"] != "active":
-                        raise ValueError("绑定的工作台账号已被禁用，请联系管理员")
-                    acc_enc = self.crypto.encrypt_secret(access_tok, f"oauth:{target_uid}:{provider}")
-                    ref_enc = self.crypto.encrypt_secret(refresh_tok, f"oauth:{target_uid}:{provider}") if refresh_tok else existing_ident["refresh_token_enc"]
-                    conn.execute(
-                        "UPDATE user_oauth_identities SET remote_username=?, remote_display_name=?, remote_email=?, remote_group=?, access_token_enc=?, refresh_token_enc=?, token_expires_at=?, "
-                        "quota_json=CASE WHEN ?!='' THEN ? ELSE quota_json END, quota_updated_at=CASE WHEN ?!='' THEN ? ELSE quota_updated_at END, updated_at=? WHERE id=?",
-                        (r_user, r_disp, r_mail, r_grp, acc_enc, ref_enc, tok_exp_ts, q_at, q_json, q_at, q_at, now, existing_ident["id"]),
-                    )
-                    conn.execute("UPDATE users SET last_login_at=?, updated_at=? WHERE id=?", (now, now, target_uid))
-                    audit_act = "auth.oauth_login"
-                else:
-                    settings = self.get_system_settings()
-                    if not settings.get("oauth_auto_register", True):
-                        raise ValueError("管理员已关闭 OAuth 自动建号，请先使用本地账号登录后再绑定主站 OAuth")
-                    target_uid = f"u_{secrets.token_hex(8)}"
-                    uname = self._next_available_username(conn, r_user, sub)
-                    conn.execute(
-                        "INSERT INTO users(id, username, username_lower, password_hash, role, status, exempt_cleanup, display_name, email, auth_source, has_local_password, created_at, updated_at, last_login_at) "
-                        "VALUES (?, ?, ?, '', 'user', 'active', 0, ?, ?, 'oauth', 0, ?, ?, ?)",
-                        (target_uid, uname, uname.lower(), r_disp, r_mail, now, now, now),
-                    )
-                    conn.execute(
-                        "INSERT INTO user_preferences(user_id, auto_route_groups, preferences_json, cli_agent_paths_json, updated_at) VALUES (?, 1, '{}', '{}', ?)",
-                        (target_uid, now),
-                    )
-                    acc_enc = self.crypto.encrypt_secret(access_tok, f"oauth:{target_uid}:{provider}")
-                    ref_enc = self.crypto.encrypt_secret(refresh_tok, f"oauth:{target_uid}:{provider}") if refresh_tok else ""
-                    conn.execute(
-                        "INSERT INTO user_oauth_identities(id, user_id, provider, subject, remote_username, remote_display_name, remote_email, remote_group, access_token_enc, refresh_token_enc, token_expires_at, quota_json, quota_updated_at, bound_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (f"oai_{secrets.token_hex(8)}", target_uid, provider, sub, r_user, r_disp, r_mail, r_grp, acc_enc, ref_enc, tok_exp_ts, q_json, q_at, now, now),
-                    )
-                    audit_act = "auth.oauth_register"
-
-        self.user_outputs_dir(target_uid).mkdir(parents=True, exist_ok=True)
-        user_obj = self.get_user_by_id(target_uid)
-        assert user_obj is not None
-        self.log_audit(target_uid, user_obj["username"], audit_act, sub, ip, {"provider": provider, "remote_username": r_user})
-        return user_obj
+            if current and current["subject"] != sub:
+                raise ValueError("此工作台账号已绑定其他主站账号，请先在个人资料中解绑")
+            acc_enc = self.crypto.encrypt_secret(access_tok, f"oauth:{bind_user_id}:{provider}")
+            ref_enc = self.crypto.encrypt_secret(refresh_tok, f"oauth:{bind_user_id}:{provider}") if refresh_tok else (existing_ident["refresh_token_enc"] if existing_ident else "")
+            conn.execute(
+                "INSERT INTO user_oauth_identities(id, user_id, provider, subject, remote_username, remote_display_name, remote_email, remote_group, access_token_enc, refresh_token_enc, token_expires_at, quota_json, quota_updated_at, bound_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(user_id, provider) DO UPDATE SET subject=excluded.subject, remote_username=excluded.remote_username, "
+                "remote_display_name=excluded.remote_display_name, remote_email=excluded.remote_email, remote_group=excluded.remote_group, "
+                "access_token_enc=excluded.access_token_enc, refresh_token_enc=excluded.refresh_token_enc, token_expires_at=excluded.token_expires_at, "
+                "quota_json=CASE WHEN excluded.quota_json!='{}' THEN excluded.quota_json ELSE user_oauth_identities.quota_json END, "
+                "quota_updated_at=CASE WHEN excluded.quota_updated_at!='' THEN excluded.quota_updated_at ELSE user_oauth_identities.quota_updated_at END, "
+                "updated_at=excluded.updated_at",
+                (
+                    existing_ident["id"] if existing_ident else f"oai_{secrets.token_hex(8)}",
+                    bind_user_id,
+                    provider,
+                    sub,
+                    r_user,
+                    r_disp,
+                    r_mail,
+                    r_grp,
+                    acc_enc,
+                    ref_enc,
+                    tok_exp_ts,
+                    q_json,
+                    q_at,
+                    existing_ident["bound_at"] if existing_ident else now,
+                    now,
+                ),
+            )
+            next_src = "both" if u_row["has_local_password"] else "oauth"
+            next_disp = u_row["display_name"] or r_disp
+            next_mail = u_row["email"] or r_mail
+            conn.execute(
+                "UPDATE users SET auth_source=?, display_name=?, email=?, updated_at=? WHERE id=?",
+                (next_src, next_disp, next_mail, now, bind_user_id),
+            )
+            target_uid = bind_user_id
+            audit_act = "auth.oauth_bind"
+        else:
+            if not existing_ident:
+                raise ValueError("主站账号尚未绑定，请重新授权并选择工作台账号")
+            target_uid = existing_ident["user_id"]
+            u_row = conn.execute("SELECT * FROM users WHERE id=?", (target_uid,)).fetchone()
+            if not u_row or u_row["status"] != "active":
+                raise ValueError("绑定的工作台账号已被禁用，请联系管理员")
+            acc_enc = self.crypto.encrypt_secret(access_tok, f"oauth:{target_uid}:{provider}")
+            ref_enc = self.crypto.encrypt_secret(refresh_tok, f"oauth:{target_uid}:{provider}") if refresh_tok else existing_ident["refresh_token_enc"]
+            conn.execute(
+                "UPDATE user_oauth_identities SET remote_username=?, remote_display_name=?, remote_email=?, remote_group=?, access_token_enc=?, refresh_token_enc=?, token_expires_at=?, "
+                "quota_json=CASE WHEN ?!='' THEN ? ELSE quota_json END, quota_updated_at=CASE WHEN ?!='' THEN ? ELSE quota_updated_at END, updated_at=? WHERE id=?",
+                (r_user, r_disp, r_mail, r_grp, acc_enc, ref_enc, tok_exp_ts, q_at, q_json, q_at, q_at, now, existing_ident["id"]),
+            )
+            conn.execute("UPDATE users SET last_login_at=?, updated_at=? WHERE id=?", (now, now, target_uid))
+            audit_act = "auth.oauth_login"
+        return target_uid, audit_act
 
     def get_user_oauth_identity(self, user_id: str, *, provider: str = "newapi", include_tokens: bool = False) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:

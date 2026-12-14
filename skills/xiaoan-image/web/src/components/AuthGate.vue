@@ -1,6 +1,6 @@
 <template>
   <div class="ka-auth-wrap" style="min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: var(--st-bg)">
-    <section class="ka-modal" style="width: 100%; max-width: 440px; padding: 24px; border-radius: 18px; background: var(--st-surface); border: 1px solid var(--st-border); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35)">
+    <section class="ka-modal" style="width: 100%; max-width: 440px; height: auto; max-height: 94dvh; overflow-y: auto; padding: 24px; border-radius: 18px; background: var(--st-surface); border: 1px solid var(--st-border); box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35)">
       <div style="display: flex; align-items: center; gap: 12px; margin-bottom: 14px">
         <span class="ka-dino-badge" style="width: 42px; height: 42px; flex-shrink: 0">
           <img src="/mascot-avatar.png" alt="小安" />
@@ -22,7 +22,7 @@
 
       <template v-if="!authStatus.initialized">
         <div style="margin-bottom: 14px; padding: 10px 12px; border-radius: 10px; background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.24); font-size: 12px; line-height: 1.55; color: var(--st-text-2)">
-          创建首个管理员账号后，现有的提示词集与作品将自动归属到该账号名下。
+          创建首个管理员账号后，现有的提示词模板与作品将自动归属到该账号名下。
         </div>
         <form style="display: grid; gap: 12px" @submit.prevent="submitSetup">
           <label class="ka-field">
@@ -46,8 +46,14 @@
       </template>
 
       <template v-else>
+        <div v-if="pending" class="oauth-link-intro">
+          <h2>绑定工作台账号</h2>
+          <p>已授权主站账号 <strong>{{ pending.name }}</strong>。请选择要绑定的工作台账号，完成后将自动登录。</p>
+          <p v-if="!canRegister">当前未开放注册。请绑定已有账号，或联系管理员开通账号。</p>
+          <button type="button" class="ka-link" :disabled="busy" @click="cancelBinding">取消绑定，返回登录</button>
+        </div>
         <div
-          v-if="authStatus.oauth_enabled"
+          v-else-if="authStatus.oauth_enabled"
           style="display: grid; gap: 10px; margin-bottom: 14px"
         >
           <button
@@ -62,7 +68,7 @@
           <p v-if="oauthError" role="alert" style="margin: 0; font-size: 12px; color: var(--st-danger)">{{ oauthError }}</p>
         </div>
 
-        <template v-if="authStatus.oauth_only_login">
+        <template v-if="authStatus.oauth_only_login && !pending">
           <details style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--st-border)">
             <summary style="cursor: pointer; font-size: 12px; color: var(--st-text-3); user-select: none">
               使用本地管理员 / 备用账号登录
@@ -99,21 +105,21 @@
         </template>
 
         <template v-else>
-          <div v-if="authStatus.oauth_enabled" style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px; color: var(--st-text-3); font-size: 11.5px">
+          <div v-if="authStatus.oauth_enabled && !pending" style="display: flex; align-items: center; gap: 10px; margin-bottom: 12px; color: var(--st-text-3); font-size: 11.5px">
             <span style="flex: 1; height: 1px; background: var(--st-border)"></span>
             <span>或使用账号密码登录</span>
             <span style="flex: 1; height: 1px; background: var(--st-border)"></span>
           </div>
-          <div v-if="authStatus.registration_mode !== 'closed'" style="margin-bottom: 14px">
+          <div v-if="canRegister" style="margin-bottom: 14px">
             <SegmentedTabs
               :model-value="tab"
               :options="[
-                { value: 'login', label: '账号登录' },
-                { value: 'register', label: authStatus.registration_mode === 'invite' ? '邀请码注册' : '自助注册' },
+                { value: 'login', label: pending ? '绑定已有账号' : '账号登录' },
+                { value: 'register', label: pending ? '注册新账号' : (authStatus.registration_mode === 'invite' ? '邀请码注册' : '自助注册') },
               ]"
               variant="capsule"
               block
-              aria-label="登录或注册"
+              :aria-label="pending ? '绑定或注册' : '登录或注册'"
               @update:model-value="switchTab(String($event) as 'login' | 'register')"
             />
           </div>
@@ -144,20 +150,27 @@
           <p v-if="errorMsg" role="alert" style="margin: 0; font-size: 12px; color: var(--st-danger)">{{ errorMsg }}</p>
           <button type="submit" class="ka-btn primary" style="height: 38px; width: 100%" :disabled="busy">
             <Icon v-if="busy" icon="lucide:loader-circle" class="spin" width="14" height="14" />
-            <span>{{ busy ? '登录中…' : '登录' }}</span>
+            <span>{{ busy ? '登录中…' : (pending ? '验证并绑定已有账号' : '登录') }}</span>
           </button>
         </form>
 
         <form v-else style="display: grid; gap: 12px" @submit.prevent="submitRegister">
-          <label class="ka-field">
+          <label v-if="pending?.quick_register && !authStatus.oauth_only_login" class="quick-register">
+            <input v-model="useProfile" type="checkbox" />
+            使用主站资料快捷注册
+          </label>
+          <p v-if="quickRegister" style="font-size: 13px; margin: 0; color: var(--st-text-2)">
+            将创建新的工作台账号并绑定当前主站账号。以后可用主站登录，也可在个人资料中设置密码。
+          </p>
+          <label v-if="!quickRegister" class="ka-field">
             <span class="ka-label">用户名</span>
             <input v-model.trim="registerForm.username" class="ka-input" required autocomplete="username" placeholder="3–32 位字母、数字、下划线" />
           </label>
-          <label class="ka-field">
+          <label v-if="!quickRegister" class="ka-field">
             <span class="ka-label">密码</span>
             <input v-model="registerForm.password" type="password" class="ka-input" required autocomplete="new-password" placeholder="至少 6 位字符" />
           </label>
-          <label class="ka-field">
+          <label v-if="!quickRegister" class="ka-field">
             <span class="ka-label">确认密码</span>
             <input v-model="registerForm.confirm" type="password" class="ka-input" required autocomplete="new-password" placeholder="再次输入密码" />
           </label>
@@ -182,7 +195,7 @@
           <p v-if="errorMsg" role="alert" style="margin: 0; font-size: 12px; color: var(--st-danger)">{{ errorMsg }}</p>
           <button type="submit" class="ka-btn primary" style="height: 38px; width: 100%" :disabled="busy">
             <Icon v-if="busy" icon="lucide:loader-circle" class="spin" width="14" height="14" />
-            <span>{{ busy ? '正在注册…' : '注册并登录' }}</span>
+            <span>{{ busy ? '正在注册…' : (pending ? '注册并绑定' : '注册并登录') }}</span>
           </button>
         </form>
         </template>
@@ -206,6 +219,8 @@ export type AuthStatus = {
   oauth_enabled?: boolean
   oauth_provider_name?: string
   oauth_only_login?: boolean
+  oauth_pending?: { id: string; name: string; quick_register: boolean; expires_at: number } | null
+  oauth_error?: string
 }
 
 const props = defineProps<{
@@ -220,7 +235,23 @@ const emit = defineEmits<{
 const tab = ref<'login' | 'register'>('login')
 const busy = ref(false)
 const errorMsg = ref('')
-const oauthError = ref('')
+const oauthError = ref(props.authStatus.oauth_error || '')
+const pending = computed(() => props.authStatus.oauth_pending)
+const useProfile = ref(Boolean(pending.value?.quick_register))
+const quickRegister = computed(() => Boolean(pending.value?.quick_register && (props.authStatus.oauth_only_login || useProfile.value)))
+const canRegister = computed(() => props.authStatus.registration_mode !== 'closed' &&
+  (!props.authStatus.oauth_only_login || pending.value?.quick_register))
+
+async function cancelBinding() {
+  busy.value = true
+  try {
+    await props.api('/api/auth/oauth/cancel', { method: 'POST' })
+    window.location.reload()
+  } catch (err: any) {
+    errorMsg.value = String(err?.message || err)
+    busy.value = false
+  }
+}
 const loginRequiresCaptcha = ref(props.authStatus.captcha_on_login)
 
 function startOAuthLogin() {
@@ -298,6 +329,7 @@ async function submitLogin() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        ...(pending.value ? { oauth_link_id: pending.value.id } : {}),
         username: loginForm.username,
         password: loginForm.password,
         ...(needLoginCaptcha.value ? { captcha_id: captcha.captcha_id, captcha_answer: loginForm.captcha_answer } : {}),
@@ -323,7 +355,7 @@ async function submitLogin() {
 
 async function submitRegister() {
   errorMsg.value = ''
-  if (registerForm.password !== registerForm.confirm) {
+  if (!quickRegister.value && registerForm.password !== registerForm.confirm) {
     errorMsg.value = '两次输入的密码不一致'
     return
   }
@@ -333,8 +365,10 @@ async function submitRegister() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        username: registerForm.username,
-        password: registerForm.password,
+        ...(pending.value ? { oauth_link_id: pending.value.id } : {}),
+        ...(quickRegister.value
+          ? { use_oauth_profile: true }
+          : { username: registerForm.username, password: registerForm.password }),
         invite_code: registerForm.invite_code,
         captcha_id: captcha.captcha_id,
         captcha_answer: registerForm.captcha_answer,
@@ -352,3 +386,10 @@ async function submitRegister() {
   }
 }
 </script>
+
+<style scoped>
+.oauth-link-intro { margin-bottom: 16px; overflow-wrap: anywhere; }
+.oauth-link-intro h2 { margin: 0 0 6px; font-size: 18px; }
+.oauth-link-intro p { margin: 0 0 8px; font-size: 13px; line-height: 1.6; color: var(--st-text-2); }
+.quick-register { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+</style>

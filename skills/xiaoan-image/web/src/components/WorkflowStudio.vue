@@ -147,7 +147,7 @@
             ></textarea>
             <div class="ka-flow-row">
               <button type="button" class="ka-flow-mini-btn wide" @click="togglePromptPicker">
-                <Icon icon="lucide:book-open" width="13" height="13" /> 从提示词集选择
+                <Icon icon="lucide:book-open" width="13" height="13" /> 从提示词模板选择
               </button>
               <button type="button" class="ka-btn" :disabled="busy || !forms.prompt.trim()" @click="runStep('prompt')">
                 保存提示词

@@ -32,7 +32,7 @@
 
 1. **首次管理员初始化与迁移**：
    - 当数据库 `users` 表为空时，界面弹出管理员初始化向导（或通过环境变量 `XIAOAN_ADMIN_USER` / `XIAOAN_ADMIN_PASS` 自动引导）。
-   - 创建首个管理员时，自动把本地遗留的提示词集、连接配置与 `outputs/prompt-studio` 中的历史图片/视频迁移至该管理员名下，且所有迁移作品均标记为永久保留（`keep_forever = 1`、`exempt_cleanup = 1`）。
+   - 创建首个管理员时，自动把本地遗留的提示词模板、连接配置与 `outputs/prompt-studio` 中的历史图片/视频迁移至该管理员名下，且所有迁移作品均标记为永久保留（`keep_forever = 1`、`exempt_cleanup = 1`）。
 2. **注册模式实时切换**：
    - 默认模式为 `open`（开放自助注册 + 算术图形验证码）。
    - 管理员可在管理后台「站点与注册」随时切换为 `invite`（仅允许有效邀请码注册，支持设置最大使用次数、有效期和手动停用）或 `closed`（关闭新用户注册）。
@@ -41,10 +41,10 @@
 
 ---
 
-## 4. 提示词集权限与投稿审核流程
+## 4. 提示词模板权限与投稿审核流程
 
-- **管理员权限**：可直接新增、编辑、删除、批量导入（`/api/prompts/import`）和导出（`/api/prompts/export`）公共提示词集。
-- **普通用户权限**：直接调用写入/更新/删除接口会返回 `403 Forbidden`；普通用户可通过页面上的「申请投稿」弹窗（`PromptSubmissionModal`）提交标题、分类、模型、提示词与封面图片（本地上传或引用自己图库中的图片）。
+- **管理员权限**：可直接新增、编辑、删除、批量导入（`/api/prompts/import`）和导出（`/api/prompts/export`）公共提示词模板。
+- **普通用户权限**：直接调用写入/更新/删除接口会返回 `403 Forbidden`；普通用户可通过页面上的「投稿模板」弹窗（`PromptSubmissionModal`）提交标题、分类、模型、提示词与封面图片（本地上传或引用自己图库中的图片）。
 - **审核流**：
   1. 投稿进入 `prompt_submissions` 表（状态 `pending`），封面暂存于 `data/submissions/`。
   2. 管理员在管理后台「提示词审核」查看预览并选择**通过**（可选微调字段、写入正式提示词库 `Library` 并清理暂存封面）或**驳回**（填写驳回原因）。审核通过后，词条卡片与详情弹窗会向所有登录用户展示真实投稿人署名（`author`）；管理员直接新建的词条也会自动记录当前管理员署名。
@@ -81,7 +81,7 @@
 5. **登录后严格多租户隔离与反枚举防线**：
    - **工作区强制隔离**：所有登录用户在 `GET /api/gallery`、`GET /api/gallery/image`、`POST /api/gallery/*`、`GET/POST /api/connections*`、`GET/POST /api/jobs*`、`GET/POST /api/agent/sessions*`、`GET/POST /api/prompts/submissions*` 上均由服务端根据 HttpOnly Session 强绑定 `session["user"]["id"]`，跨用户资源访问返回 `404` / `400`。
    - **宿主机 CLI 权限收敛**：普通用户与公网反代托管工作台禁用本机 CLI（`codex` / `claude` / `agy`）探测、路径修改、安装与执行，`GET /api/agent/runtimes` 仅返回内置 `小安 Agent`，防止普通用户探测或调用宿主机命令。
-   - **路径与缓存防泄露**：任务返回中的宿主机绝对路径 `output` 自动脱敏为仅文件名；已审核通过的提示词卡片与详情向登录用户展示完整投稿人署名（未通过/待审投稿及个人作品/密钥/对话仍严格按账号隔离）；未登录 `/api/auth/status` 不暴露单账号锁定状态以防账号枚举；私有媒体响应强制 `Cache-Control: private, no-store, max-age=0` 与 `Vary: Cookie` 禁止代理缓存串图；媒体文件及投稿封面解析拒绝符号链接并校验防 SSRF 重定向与自反弹。
+   - **路径与缓存防泄露**：任务返回中的宿主机绝对路径 `output` 自动脱敏为仅文件名；已审核通过的提示词模板与详情向登录用户展示完整投稿人署名（未通过/待审投稿及个人作品/密钥/对话仍严格按账号隔离）；未登录 `/api/auth/status` 不暴露单账号锁定状态以防账号枚举；私有媒体响应强制 `Cache-Control: private, no-store, max-age=0` 与 `Vary: Cookie` 禁止代理缓存串图；媒体文件及投稿封面解析拒绝符号链接并校验防 SSRF 重定向与自反弹。
    - **登录后异常枚举熔断**：同一登录账号在 `/api/gallery/image`、`/api/jobs/*`、`/api/agent/sessions/*`、`/api/prompts/submissions/cover` 或越权 `/api/admin/*` 上连续触发 25 次未命中/越权时自动熔断并返回 `429 Too Many Requests`，同时记录 `security.enum_blocked` 审计日志；针对 `/api/public-ref/` 无效枚举、`/api/prompts`、`/api/download-remote`、`/api/gallery/archive` 以及 OAuth 回调与主站额度/密钥同步接口（`/api/auth/oauth/callback`、`/api/user/newapi/quota?refresh=1`、`/api/user/newapi/tokens`、`/api/user/newapi/tokens/import`）均实施独立滑动窗口限流；跨站 API GET（`Sec-Fetch-Site: cross-site`）与常见漏洞扫描/爬虫 UA 统一返回 `403`。
 
 ---
