@@ -679,6 +679,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
     var details = document.getElementById('xa-panel-token-details');
     var summary = document.getElementById('xa-panel-token-summary');
     if (!panelTokenInput || !panelTokenStatusEl || !details || !summary) return;
+    if (panelTokenStatusEl.getAttribute('role') === 'alert') return;
     var bound = null;
     try {
       var bindingRes = await fetch('/oauth2/panel-token/status', {
@@ -768,6 +769,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         nonce: str,
         user: dict[str, Any] | None = None,
         panel_token_bound: bool = False,
+        panel_token_error: str = "",
     ) -> str:
         preauthed = user is not None
         uname = html.escape(_clean(user.get("display_name")) or _clean(user.get("username")) or "用户") if user else ""
@@ -796,6 +798,12 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
             saved_status if panel_token_bound
             else "首次授权请填写个人访问令牌。验证通过后将按账号加密保存，后续登录可直接授权。"
         )
+        panel_status_role = "status"
+        if panel_token_error:
+            panel_status_role = "alert"
+            panel_token_status = html.escape(panel_token_error)
+            panel_details_open = " open"
+            panel_summary = "更换令牌"
         return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -857,7 +865,7 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
         <input type="hidden" name="nonce" value="{escaped_nonce}" />
         <input type="hidden" id="xa-access-token" name="access_token" value="" />
         <div class="token-box" style="flex-basis:100%">
-          <p id="xa-panel-token-status" class="token-help" data-saved="{saved_status}">{panel_token_status}</p>
+          <p id="xa-panel-token-status" role="{panel_status_role}" class="token-help" data-saved="{saved_status}">{panel_token_status}</p>
           <details id="xa-panel-token-details"{panel_details_open}>
             <summary id="xa-panel-token-summary">{panel_summary}</summary>
             <p class="token-help">打开主站，进入「个人 → 安全与访问 → 访问令牌」，点击「创建访问令牌」。令牌必须属于上方显示的账号。</p>
@@ -1108,8 +1116,22 @@ class OAuthIdPHandler(BaseHTTPRequestHandler):
                     "api_key_read_scope_required": "个人访问令牌缺少 api_key:read 权限；请在主站重新创建并授予所需权限。",
                     "api_key_reveal_scope_required": "个人访问令牌缺少 api_key:reveal 权限；请在主站重新创建并授予查看完整 Key 的权限。",
                     "api_key_scope_probe_unexpected_result": "主站访问令牌权限检查未得到预期结果，请稍后重试。",
-                    "saved_panel_access_token_invalid": "已保存的个人访问令牌校验失败。请重新发起授权，在授权页展开「更换令牌」并填写有效令牌。",
+                    "saved_panel_access_token_invalid": "已保存的个人访问令牌校验失败。可直接重试，或在下方更换令牌后再次授权。",
                 }.get(panel_err, "个人访问令牌校验失败，请检查令牌权限后重试。")
+                if panel_err == "saved_panel_access_token_invalid" or ctx.get("replacing_panel_token"):
+                    # Repeat consent for the same account, retaining the original PKCE/state.
+                    # Never reuse the consumed nonce or embed credentials in the page.
+                    retry_ctx = dict(ctx, newapi_user_id=uid, replacing_panel_token=True)
+                    fresh_nonce = self.server.store.issue_consent_nonce(ctx["client_id"], uid, retry_ctx)
+                    self._html(
+                        self._render_authorize_page(
+                            scopes=ctx["scopes"].split(), nonce=fresh_nonce,
+                            user=None if access_token else user,
+                            panel_token_bound=True, panel_token_error=panel_err_desc,
+                        ),
+                        set_cookies=[self._consent_cookie(fresh_nonce)],
+                    )
+                    return
                 self._redirect(f"{redirect_uri}{sep}{urlencode({'error': panel_err, 'error_description': panel_err_desc, 'state': ctx['state']})}", set_cookies=clear_cookies)
                 return
             code = self.server.store.issue_auth_code(

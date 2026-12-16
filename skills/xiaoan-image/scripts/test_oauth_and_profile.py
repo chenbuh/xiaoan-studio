@@ -437,6 +437,32 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.assertEqual(result["user"]["auth_source"], "oauth")
         self.assertFalse(result["user"]["has_local_password"])
 
+    def test_link_status_distinguishes_missing_cancelled_expired_and_changed(self) -> None:
+        actor = self._configure_linking()
+        browser = _BrowserSession()
+        url = f"{self.studio_url}/api/auth/status"
+
+        def reason(client):
+            code, status = client.json_req("GET", url)
+            self.assertEqual(code, 200)
+            self.assertFalse(status.get("oauth_pending"))
+            return status.get("oauth_link_error")
+
+        self._run_oauth_flow(browser, "101")
+        original = self._pending(browser)
+        self.assertEqual(reason(_BrowserSession()), "missing_cookie")
+        self.assertEqual(self._pending(browser), original)
+        with self.auth_db._connect() as conn:
+            conn.execute("DELETE FROM pending_oauth_links")
+        self.assertEqual(reason(browser), "unavailable")
+        self._run_oauth_flow(browser, "101", include_panel_token=False)
+        with self.auth_db._connect() as conn:
+            conn.execute("UPDATE pending_oauth_links SET expires_at=0")
+        self.assertEqual(reason(browser), "expired")
+        self._run_oauth_flow(browser, "101", include_panel_token=False)
+        self.auth_db.update_oauth_config(actor, {"oauth_client_id": "changed-client"})
+        self.assertEqual(reason(browser), "config_changed")
+
     def test_first_login_register_and_bind_then_return(self) -> None:
         self._configure_linking()
         browser = _BrowserSession()
@@ -637,17 +663,21 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
         self.mock_newapi.users["101"]["panel_token"] = "nap_panel_token_alice_rotated_101"
         nonce, returning_page = self._start_oauth_consent(alice, "101")
         self.assertNotRegex(returning_page, r'name="panel_access_token"[^>]*required')
-        st, returning_location = self._approve_oauth_consent(
-            alice,
-            nonce,
-            "101",
-            include_panel_token=False,
+        st, body, headers = alice.req(
+            "POST", f"{self.idp_url}/oauth2/authorize",
+            form_body={"nonce": nonce, "decision": "approve"},
         )
-        self.assertEqual(st, 302)
-        self.assertIn("oauth_error=", returning_location)
-
-        nonce, replacement_page = self._start_oauth_consent(alice, "101")
-        self.assertNotRegex(replacement_page, r'name="panel_access_token"[^>]*required')
+        self.assertEqual(st, 200)
+        self.assertNotIn("location", headers)
+        replacement_page = body.decode("utf-8")
+        self.assertIn("已保存的个人访问令牌校验失败", replacement_page)
+        self.assertIn('<details id="xa-panel-token-details" open>', replacement_page)
+        self.assertNotIn(self.mock_newapi.users["101"]["panel_token"], replacement_page)
+        fresh = re.search(r'name="nonce"\s+value="([^"]+)"', replacement_page)
+        self.assertIsNotNone(fresh)
+        self.assertNotEqual(fresh.group(1), nonce)
+        self.assertIsNone(self.idp_store.consume_consent_nonce(nonce))
+        nonce = fresh.group(1)
         st, replacement_location = self._approve_oauth_consent(alice, nonce, "101")
         self.assertEqual(st, 302)
         self.assertNotIn("oauth_error=", replacement_location)

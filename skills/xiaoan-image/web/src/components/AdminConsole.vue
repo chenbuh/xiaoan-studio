@@ -432,6 +432,7 @@
           <label class="ka-field" style="flex: 1; min-width: 160px">
             <span class="ka-label">普通用户最大生成并发数</span>
             <input v-model.number="settingsForm.max_user_concurrency" type="number" min="1" max="16" class="ka-input" />
+            <small style="color: var(--st-text-3)">每个普通账号独立计算。图片和视频共用名额，排队任务也计入上限。同一模型、同一连接可用满名额。管理员不受此项限制。</small>
           </label>
         </div>
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px">

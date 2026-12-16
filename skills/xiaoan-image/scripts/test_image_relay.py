@@ -1,5 +1,6 @@
 """Offline regression checks for the local studio and both image relay formats."""
 import base64
+import io
 import json
 import os
 import socket
@@ -124,6 +125,42 @@ class ImageRelayTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             relay.artifact_bytes("", "", model, "t-1", 0, {"b64_json": "invalid."}, 5, 0)
 
+    def test_continuation_uploads_only_new_images_and_keeps_preview_on_storage_failure(self):
+        for fail_upload in (False, True):
+            with self.subTest(fail_upload=fail_upload), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True):
+                gallery = Gallery(Path(tmp) / "out")
+                jobs = Jobs(gallery, Settings(Path(tmp) / "settings.json"))
+                gallery.output_dir.mkdir(exist_ok=True)
+                old = gallery.output_dir / "old.png"
+                new = gallery.output_dir / "new.png"
+                old.write_bytes(PNG)
+                new.write_bytes(PNG)
+                previous = {"images": [{"index": 1, "output": str(old), "batch_id": "first"}]}
+                batch = dict(id="second", model="gpt-image-2", count=1, prompt="tea", size="auto", concurrency=1)
+                jobs.jobs["j"] = dict(batch, id="j", name="tea", connection_id="local",
+                                      connection_name="stub", progress=[], result=previous)
+                # Exercise the final result even when no partial progress line was received.
+                result = {"images": [{"index": 1, "output": str(new)}], "succeeded": 1}
+                proc = Mock(stdout=io.StringIO(json.dumps(result)), stderr=io.StringIO(""))
+                proc.wait.return_value = 0
+                with patch("prompt_studio.subprocess.Popen", return_value=proc) as launch, \
+                     patch.object(gallery.object_store, "put_file", side_effect=OSError("offline") if fail_upload else None) as upload:
+                    jobs.run("j", dict(batch, provider_options={}, reference_images=[]),
+                             dict(api_key="fixture", base_url="http://127.0.0.1", default_model=batch["model"]),
+                             previous, [], batch)
+                launch.assert_called_once()
+                upload.assert_called_once()
+                self.assertEqual(upload.call_args.args[2], new)
+                job = jobs.get("j")
+                self.assertFalse(job["saving"])
+                self.assertEqual(job["status"], "failed" if fail_upload else "completed")
+                self.assertEqual(len(job["result"]["images"]), 2)
+                self.assertEqual(gallery.resolve_image(job["result"]["images"][-1]["id"]), new)
+                if fail_upload:
+                    self.assertTrue(job["save_failed"])
+                    self.assertFalse(job["retryable"])
+                    self.assertIn("下载备份", job["error"])
+
     def test_studio_agent_cli_history(self):
         events = []
         def emit(handler, payload, code):
@@ -162,6 +199,15 @@ class ImageRelayTests(unittest.TestCase):
                 settings.data = {"active_connection_id": "environment"}
                 jobs = Jobs(Gallery(Path(tmp) / "out"), settings)
                 states_while_saving = []
+                uploads = []
+                def observe_upload(owner, rel, path, mime):
+                    current = next(jobs.get(jid) for jid in jobs.jobs if jobs.get(jid)["status"] == "running")
+                    self.assertTrue(current.get("saving"))
+                    self.assertEqual(current["status"], "running")
+                    self.assertTrue(any(i.get("url") and i["output"] == str(path)
+                                        for i in current["result"]["images"]))
+                    uploads.append(rel)
+                jobs.gallery.object_store.put_file = observe_upload
                 record_job = jobs.gallery.record_job
 
                 def record_and_observe(job, payload, result):
@@ -195,6 +241,8 @@ class ImageRelayTests(unittest.TestCase):
                                  ("GET", "/v1/images/generations/async-gpt-1"), ("GET", "/v1/images/generations/async-gpt-1"),
                                  ("POST", "/v1beta/models/gemini-3-pro-image-preview:generateContent")])
                 self.assertEqual(states_while_saving, ["running", "running"])
+                self.assertEqual(len(uploads), 3)
+                self.assertEqual(len(set(uploads)), 3)
                 self.assertTrue(all(event[2] == "Bearer local-fake" for event in events))
                 self.assertTrue(all(event[4] == relay.seedream.USER_AGENT for event in events))
                 self.assertEqual(events[0][3]["model"], "[官渠]gpt-image-2.6-flare")

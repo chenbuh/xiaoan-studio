@@ -1,6 +1,12 @@
 <template>
+  <div v-if="authChecked && authLoadFailed" class="ka-auth-wrap" style="min-height: 100vh; display: grid; place-items: center">
+    <section role="alert" style="padding: 24px; text-align: center">
+      <p>暂时无法确认登录状态，请检查网络后重试。</p>
+      <button type="button" class="ka-btn primary" @click="retryAuthStatus">重新检查</button>
+    </section>
+  </div>
   <AuthGate
-    v-if="authChecked && authRequired && !currentUser"
+    v-else-if="authChecked && authRequired && !currentUser"
     :auth-status="authStatus"
     :api="rawAuthApi"
     @authenticated="onAuthenticated"
@@ -447,11 +453,12 @@
                                     err: agentJobsById[jref.id].status === 'failed',
                                   }"
                                 >
-                                  {{ statusLabel(agentJobsById[jref.id].status) }}
+                                  {{ agentJobsById[jref.id].saving ? '正在保存' : statusLabel(agentJobsById[jref.id].status) }}
                                 </span>
                               </div>
                             </div>
 
+                            <p v-if="agentJobsById[jref.id].save_failed" role="alert" class="ka-plan-error">{{ agentJobsById[jref.id].error }}</p>
                             <div
                               v-if="agentJobsById[jref.id].media_type === 'video' && ['queued', 'running'].includes(agentJobsById[jref.id].status)"
                               class="ka-plan-loading"
@@ -1437,7 +1444,8 @@
                   <span v-if="(job.background || job.provider_options?.background) === 'transparent'" class="ka-pill">透明背景</span>
                   <span v-if="job.reference_count || job.references?.length" class="ka-pill">{{ job.reference_count || job.references?.length }}图参考</span>
                   <span v-if="elapsed" class="ka-pill">{{ elapsed }}s</span>
-                  <span v-if="['queued', 'running'].includes(job.status)" class="ka-pill">生成中</span>
+                  <span v-if="['queued', 'running'].includes(job.status)" class="ka-pill">{{ activeJobLabel(job) }}</span>
+                  <span v-else-if="job.save_failed" class="ka-pill err">保存失败</span>
                   <span v-else-if="stageBatchImageCount > 0 && !visibleBatchFailures.length" class="ka-pill ok">已完成</span>
                   <span v-else-if="stageBatchImageCount > 0 && visibleBatchFailures.length" class="ka-pill">
                     完成 {{ stageBatchImageCount }} 张 / {{ visibleBatchFailures.length }} 张待处理
@@ -1467,11 +1475,12 @@
               </div>
             </header>
 
+            <p v-if="job?.save_failed" role="alert" class="ka-plan-error">{{ job.error }}</p>
             <div v-if="runningImageJobs.length > 0" class="ka-parallel-strip">
               <div class="ka-parallel-strip-left">
                 <span class="ka-parallel-badge">
                   <Icon icon="lucide:loader-circle" class="spin" width="12.5" height="12.5" />
-                  <span>后台并行 ({{ runningImageJobs.length }})</span>
+                  <span>{{ imageActivity }}</span>
                 </span>
                 <button
                   v-for="rj in runningImageJobs"
@@ -1479,11 +1488,12 @@
                   type="button"
                   class="ka-parallel-pill"
                   :class="{ active: job?.id === rj.id }"
-                  :title="rj.prompt || rj.model"
+                  :title="rj.queue_reason || rj.prompt || rj.model"
                   @click="focusRunningImageJob(rj)"
                 >
                   <strong>{{ rj.model }}</strong>
-                  <span>{{ (rj.result?.images?.length || 0) }}/{{ rj.count || 1 }}张</span>
+                  <span v-if="rj.status === 'queued' || rj.saving">{{ activeJobLabel(rj) }}</span>
+                  <span v-else>{{ rj.result?.images?.length || 0 }}/{{ rj.count || 1 }} 张</span>
                 </button>
               </div>
               <small v-if="!isImageOnPreset" class="ka-parallel-hint">左侧可随时切换其他模型继续并行生成</small>
@@ -2549,7 +2559,7 @@
               <div class="ka-parallel-strip-left">
                 <span class="ka-parallel-badge">
                   <Icon icon="lucide:loader-circle" class="spin" width="12.5" height="12.5" />
-                  <span>后台渲染 ({{ runningVideoJobs.length }})</span>
+                  <span>{{ videoActivity }}</span>
                 </span>
                 <button
                   v-for="rv in runningVideoJobs"
@@ -2557,11 +2567,11 @@
                   type="button"
                   class="ka-parallel-pill"
                   :class="{ active: videoJob?.id === rv.id }"
-                  :title="rv.prompt || rv.model"
+                  :title="rv.queue_reason || rv.prompt || rv.model"
                   @click="focusRunningVideoJob(rv)"
                 >
                   <strong>{{ rv.model }}</strong>
-                  <span>{{ extractJobProgressPercent(rv) > 0 ? `${extractJobProgressPercent(rv)}%` : '渲染中' }}</span>
+                  <span>{{ activeJobLabel(rv) }}</span>
                 </button>
               </div>
               <small v-if="!isVideoOnPreset" class="ka-parallel-hint">左侧可随时切换其他视频模型并行提交</small>
@@ -2591,10 +2601,7 @@
                 <div v-else-if="videoJob && ['queued', 'running'].includes(videoJob.status)" style="display: grid; gap: 10px; place-items: center; color: var(--st-text-2); font-size: 13px; width: min(280px, 84%)">
                   <Icon icon="lucide:loader-circle" class="spin" width="22" height="22" />
                   <span>
-                    云端正在渲染视频
-                    <template v-if="extractJobProgressPercent(videoJob) > 0">
-                      {{ extractJobProgressPercent(videoJob) }}%
-                    </template>
+                    {{ activeJobLabel(videoJob) }}
                     ({{ videoElapsed }}s)
                   </span>
                   <div class="ka-shimmer-track">
@@ -3838,8 +3845,9 @@ const activeViewStorageKey = 'xiaoan-studio-active-view-v1'
 const WORKSPACE_VIEWS: readonly WorkspaceView[] = ['agent', 'create', 'video', 'flow', 'prompts', 'gallery', 'admin', 'profile']
 
 // Read callback hints before persistActiveView normalizes the hash.
-const oauthReturn = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.hash.split('?')[1] || '')
+const oauthReturn = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.hash.split('?')[1] || window.location.search)
 const authChecked = ref(false)
+const authLoadFailed = ref(false)
 const authRequired = ref(false)
 const authStatus = reactive<AuthStatus>({
   initialized: true,
@@ -4451,6 +4459,11 @@ let toastSequence = 0
 let inputImageSequence = 0
 let confirmationResolver: ((confirmed: boolean) => void) | null = null
 const pollingJobIds = new Set<string>()
+const pollVersions = new Map<string, string>()
+const pollErrors = new Map<string, number>()
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+let pollInFlight = false
+let pollEpoch = 0
 
 // Computed
 const connections = computed<ConnectionProfile[]>(() => settingsStatus.connections || [])
@@ -4844,6 +4857,22 @@ const runningVideoJobs = computed<Job[]>(() => {
   }
   return [...map.values()].sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
 })
+
+function activityLabel(jobs: Job[]) {
+  const queued = jobs.filter(j => j.status === 'queued').length
+  return `运行中 ${jobs.length - queued} · 排队 ${queued}`
+}
+
+const imageActivity = computed(() => activityLabel(runningImageJobs.value))
+const videoActivity = computed(() => activityLabel(runningVideoJobs.value))
+
+function activeJobLabel(item: Job) {
+  if (item.saving) return '正在保存'
+  if (item.status === 'queued') return '排队中'
+  if (item.media_type !== 'video') return '生成中'
+  const percent = extractJobProgressPercent(item)
+  return percent ? `渲染中 ${percent}%` : '渲染中'
+}
 
 const anyPresetJobRunning = computed<boolean>(() => (
   [...runningImageJobs.value, ...runningVideoJobs.value].some((j) => isJobUsingPreset(j))
@@ -9055,8 +9084,10 @@ async function deleteAgentSession(sessionId: string) {
 }
 
 async function refreshAgentJobCard(jobId: string) {
+  const epoch = pollEpoch
   try {
     const j = await api(`/api/jobs/${jobId}`)
+    if (epoch !== pollEpoch) return
     agentJobsById[jobId] = j
     if (['queued', 'running'].includes(j.status)) startPollingJob(jobId)
   } catch {}
@@ -9155,47 +9186,108 @@ async function pollAgentSession(sessionId: string) {
 function startPollingJob(jobId: string) {
   if (!jobId || pollingJobIds.has(jobId)) return
   pollingJobIds.add(jobId)
-  void pollJob(jobId)
+  if (!pollInFlight) scheduleJobPoll(30)
 }
 
-async function pollJob(jobId: string, pollErrors = 0) {
-  try {
-    const updated = await api(`/api/jobs/${jobId}`)
-    agentJobsById[jobId] = updated
-    upsertJobHistory(updated)
-    if (job.value?.id === jobId) {
-      job.value = updated
-      const jobStartMs = Date.parse(updated.started_at || updated.created_at || '') || startedAt.value
-      if (['queued', 'running'].includes(updated.status)) {
-        elapsed.value = Math.max(0, Math.round((Date.now() - jobStartMs) / 1000))
-      } else {
-        elapsed.value = Math.round(Number(updated.result?.duration_seconds) || Math.max(0, (Date.now() - jobStartMs) / 1000))
-      }
+function scheduleJobPoll(delay: number) {
+  clearTimeout(pollTimer)
+  pollTimer = setTimeout(() => void pollJobs(), delay)
+}
+
+function stopPollingJob(id: string) {
+  pollingJobIds.delete(id)
+  pollVersions.delete(id)
+  pollErrors.delete(id)
+}
+
+function resetJobPolling() {
+  pollEpoch++
+  clearTimeout(pollTimer)
+  pollInFlight = false
+  pollingJobIds.clear()
+  pollVersions.clear()
+  pollErrors.clear()
+}
+
+async function fetchJobChanges(ids: string[]): Promise<{ items: Job[]; versions: Record<string, string> }> {
+  if (runtimeMode.value === 'browser') {
+    // Browser-only jobs live in IndexedDB and have no server-side version.
+    const items = await Promise.all(ids.map(id => api(`/api/jobs/${id}`).catch(() => null)))
+    return { items: items.filter(Boolean), versions: {} }
+  }
+  const query = ids.map(id => pollVersions.has(id) ? `${id}:${pollVersions.get(id)}` : id).join(',')
+  return api(`/api/jobs/poll?ids=${encodeURIComponent(query)}`)
+}
+
+function applyJobChanges(changes: Job[]) {
+  const summaries = new Map<string, JobSummary>()
+  let finished = false
+  for (const updated of changes) {
+    const id = updated.id
+    if (!pollingJobIds.has(id)) continue
+    agentJobsById[id] = updated
+    summaries.set(id, summaryFromJob(updated))
+    const active = ['queued', 'running'].includes(updated.status)
+    if (job.value?.id === id || videoJob.value?.id === id) {
+      const video = videoJob.value?.id === id
+      const start = video ? videoStartedAt : startedAt
+      const duration = video ? videoElapsed : elapsed
+      if (video) videoJob.value = updated
+      else job.value = updated
+      start.value = Date.parse(updated.started_at || updated.created_at || '') || start.value
+      const seconds = Math.max(0, (Date.now() - start.value) / 1000)
+      duration.value = Math.round(active ? seconds : Number(updated.result?.duration_seconds) || seconds)
     }
-    if (videoJob.value?.id === jobId) {
-      videoJob.value = updated
-      const vidStartMs = Date.parse(updated.started_at || updated.created_at || '') || videoStartedAt.value
-      if (['queued', 'running'].includes(updated.status)) {
-        videoElapsed.value = Math.max(0, Math.round((Date.now() - vidStartMs) / 1000))
-      } else {
-        videoElapsed.value = Math.round(Number(updated.result?.duration_seconds) || Math.max(0, (Date.now() - vidStartMs) / 1000))
-      }
+    if (!active) {
+      stopPollingJob(id)
+      finished = true
     }
-    if (['queued', 'running'].includes(updated.status)) {
-      setTimeout(() => void pollJob(jobId, 0), updated.media_type === 'video' ? 2500 : 1200)
-      return
-    }
-    pollingJobIds.delete(jobId)
-    void Promise.all([loadBoardAssets(), loadProjects(), loadStorage(), loadJobHistory(true)])
+  }
+  if (summaries.size) {
+    const rest = jobHistory.value.filter(item => !summaries.has(item.id))
+    jobHistory.value = [...summaries.values(), ...rest].slice(0, 50)
+  }
+  if (finished) {
+    void Promise.all([loadBoardAssets(), loadStorage(), loadJobHistory(true)])
     if (activeView.value === 'gallery') void resetGallery()
-  } catch {
-    if (pollErrors < 3) {
-      setTimeout(() => void pollJob(jobId, pollErrors + 1), 2000)
-      return
+  }
+}
+
+async function pollJobs() {
+  const epoch = pollEpoch
+  const ids = [...pollingJobIds]
+  const changes: Job[] = []
+  pollInFlight = true
+  try {
+    for (let i = 0; i < ids.length; i += 50) {
+      const batch = ids.slice(i, i + 50)
+      const data = await fetchJobChanges(batch).catch(() => null)
+      if (epoch !== pollEpoch) return
+      const items = new Map(data?.items.map(item => [item.id, item]))
+      for (const id of batch) {
+        if (!pollingJobIds.has(id)) continue
+        const item = items.get(id)
+        const version = data?.versions[id]
+        if (!item && !version) {
+          const failures = (pollErrors.get(id) || 0) + 1
+          if (failures > 3) stopPollingJob(id)
+          else pollErrors.set(id, failures)
+          continue
+        }
+        pollErrors.delete(id)
+        if (version) pollVersions.set(id, version)
+        if (item) changes.push(item)
+      }
     }
-    pollingJobIds.delete(jobId)
-    submitting.value = false
-    videoSubmitting.value = false
+    applyJobChanges(changes)
+  } finally {
+    if (epoch === pollEpoch) {
+      pollInFlight = false
+      if (pollingJobIds.size) {
+        const videosOnly = [...pollingJobIds].every(id => agentJobsById[id]?.media_type === 'video')
+        scheduleJobPoll(videosOnly ? 2500 : 1200)
+      }
+    }
   }
 }
 
@@ -9266,6 +9358,8 @@ async function deleteHistoryJobById(jobId: string, silent = false) {
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
     })
+    stopPollingJob(jobId)
+    delete agentJobsById[jobId]
     jobHistory.value = jobHistory.value.filter((item) => item.id !== jobId)
     if (job.value?.id === jobId) {
       job.value = null
@@ -9388,8 +9482,10 @@ function upsertJobHistory(value: Job) {
 }
 
 async function loadJobHistory(silent = false) {
+  const epoch = pollEpoch
   try {
     const data = await api('/api/jobs?limit=50')
+    if (epoch !== pollEpoch) return
     const previous = jobStatusSnapshot
     jobHistory.value = data.items || []
     detectJobTransitions(previous)
@@ -10123,13 +10219,43 @@ async function rawAuthApi(path: string, options: RequestInit = {}) {
   return data
 }
 
+function retryAuthStatus() {
+  window.location.reload()
+}
+
+function oauthLinkMessage(reason?: string) {
+  switch (reason) {
+    case 'expired': return '绑定请求已过期，请重新使用主站登录。'
+    case 'missing_cookie': return '未收到绑定所需的 Cookie。请允许本站使用 Cookie，并在同一浏览器重新使用主站登录。'
+    case 'config_changed': return '主站登录配置已更改，请重新发起授权。'
+    default: return '暂时无法获取绑定信息，请在同一浏览器重新使用主站登录。'
+  }
+}
+
 async function fetchAuthStatus() {
+  const callbackError = oauthReturn.get('oauth_error')
+  const linking = oauthReturn.has('oauth_link') && !callbackError
+  const callback = linking || !!callbackError || oauthReturn.has('oauth_bound')
   try {
     const hRes = await fetch('/api/health', { cache: 'no-store', credentials: 'same-origin' })
-    const health = hRes.ok ? await hRes.json() : {}
-    authRequired.value = Boolean(health?.auth_required)
+    const health = hRes.ok ? await hRes.json() : null
+    if (!health?.ok || typeof health.auth_required !== 'boolean' || (callback && !health.auth_required)) {
+      throw new Error('无法读取登录配置')
+    }
+    authRequired.value = health.auth_required
     if (authRequired.value) {
-      const st = await rawAuthApi('/api/auth/status')
+      const readStatus = async () => {
+        const status = await rawAuthApi('/api/auth/status', { cache: 'no-store' })
+        if (typeof status?.authenticated !== 'boolean') throw new Error('登录状态不完整')
+        return status
+      }
+      let st = await readStatus()
+      if (linking && !st.authenticated && !st.oauth_pending && st.oauth_enabled &&
+          (!st.oauth_link_error || ['missing_cookie', 'unavailable'].includes(st.oauth_link_error))) {
+        // Only re-read status. Never replay the authorization callback.
+        await new Promise(resolve => window.setTimeout(resolve, 300))
+        st = await readStatus()
+      }
       Object.assign(authStatus, {
         initialized: Boolean(st.initialized),
         site_title: String(st.site_title || '小安工作台'),
@@ -10141,9 +10267,9 @@ async function fetchAuthStatus() {
         oauth_provider_name: String(st.oauth_provider_name || '小安主站'),
         oauth_only_login: Boolean(st.oauth_only_login),
         oauth_pending: st.oauth_pending || null,
-        oauth_error: oauthReturn.get('oauth_error') || (
-          oauthReturn.has('oauth_link') && !st.oauth_pending && !st.authenticated ? '绑定请求已过期，请重新使用主站登录。' : ''
-        ),
+        oauth_error: callbackError || (linking && !st.oauth_pending && !st.authenticated
+          ? oauthLinkMessage(st.oauth_enabled ? st.oauth_link_error : 'config_changed')
+          : ''),
       })
       pendingSubmissions.value = Number(st.pending_submissions || 0)
       if (st.authenticated && st.user) {
@@ -10154,8 +10280,13 @@ async function fetchAuthStatus() {
         setRuntimeCsrfToken('')
       }
     }
+    authLoadFailed.value = false
   } catch {
-    authRequired.value = false
+    // Standalone browser mode can legitimately run without a server.
+    authLoadFailed.value = runtimeMode.value !== 'browser' || authRequired.value || callback
+    authRequired.value = authLoadFailed.value
+    currentUser.value = null
+    setRuntimeCsrfToken('')
   } finally {
     authChecked.value = true
   }
@@ -10206,11 +10337,12 @@ async function onAuthenticated(payload: { user: any; csrf_token: string }) {
   activeView.value = 'agent'
   persistActiveView('agent', true)
   await fetchAuthStatus()
-  await initializeStudioData()
+  if (currentUser.value) await initializeStudioData()
 }
 
 async function refreshAuthAndLibrary() {
   await fetchAuthStatus()
+  if (authRequired.value && !currentUser.value) return
   await loadLibrary()
   await resetPrompts()
 }
@@ -10392,6 +10524,15 @@ function onKeydown(event: KeyboardEvent) {
   else if (selectedImage.value) closeImageViewer()
 }
 
+watch(() => currentUser.value?.id, () => {
+  resetJobPolling()
+  job.value = null
+  videoJob.value = null
+  for (const id of Object.keys(agentJobsById)) delete agentJobsById[id]
+  jobHistory.value = []
+  jobStatusSnapshotReady = false
+}, { flush: 'sync' })
+
 watch(() => filters.keyword, () => {
   if (filterTimer) clearTimeout(filterTimer)
   filterTimer = setTimeout(() => void resetPrompts(), 300)
@@ -10416,7 +10557,6 @@ function bindObserver() {
 }
 
 onMounted(async () => {
-  persistActiveView(activeView.value, true)
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('paste', onPasteImages)
   window.addEventListener('resize', onWindowResize, { passive: true })
@@ -10438,6 +10578,8 @@ onMounted(async () => {
   })
   await getRuntime()
   await fetchAuthStatus()
+  if (authLoadFailed.value) return
+  persistActiveView(activeView.value, true)
   if (!authRequired.value || currentUser.value) {
     await initializeStudioData()
   }
@@ -10453,6 +10595,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  resetJobPolling()
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('paste', onPasteImages)
   window.removeEventListener('resize', onWindowResize)

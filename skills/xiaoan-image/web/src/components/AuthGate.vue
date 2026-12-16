@@ -65,8 +65,8 @@
             <Icon icon="lucide:shield-check" width="15" height="15" />
             <span>使用 {{ authStatus.oauth_provider_name || '小安主站' }} 账号登录</span>
           </button>
-          <p v-if="oauthError" role="alert" style="margin: 0; font-size: 12px; color: var(--st-danger)">{{ oauthError }}</p>
         </div>
+        <p v-if="authStatus.oauth_error" role="alert" style="margin: 0 0 14px; font-size: 12px; color: var(--st-danger)">{{ authStatus.oauth_error }}</p>
 
         <template v-if="authStatus.oauth_only_login && !pending">
           <details style="margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--st-border)">
@@ -235,7 +235,6 @@ const emit = defineEmits<{
 const tab = ref<'login' | 'register'>('login')
 const busy = ref(false)
 const errorMsg = ref('')
-const oauthError = ref(props.authStatus.oauth_error || '')
 const pending = computed(() => props.authStatus.oauth_pending)
 const useProfile = ref(Boolean(pending.value?.quick_register))
 const quickRegister = computed(() => Boolean(pending.value?.quick_register && (props.authStatus.oauth_only_login || useProfile.value)))
@@ -289,12 +288,6 @@ watch(() => props.authStatus.captcha_on_login, (val) => {
 })
 
 onMounted(() => {
-  try {
-    const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?', 2)[1] : ''
-    const params = new URLSearchParams(hashQuery || window.location.search)
-    const oe = params.get('oauth_error')
-    if (oe) oauthError.value = oe
-  } catch {}
   if (props.authStatus.initialized && (props.authStatus.captcha_on_login || (tab.value === 'register' && props.authStatus.captcha_on_register))) {
     void loadCaptcha()
   }

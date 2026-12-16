@@ -515,28 +515,33 @@ class UserWorkspace:
             **stats,
         }
 
-    def create_job(self, payload: dict[str, Any], request_headers: dict[str, str] | None = None) -> dict[str, Any]:
-        user = self.db.get_user_by_id(self.user_id)
-        if not user or user["status"] != "active":
-            raise ValueError("账号不可用")
-        self.db.check_user_quota(self.user_id)
-        sys_cfg = self.db.get_system_settings()
-        if user["role"] != "admin":
-            max_conc = int(sys_cfg.get("max_user_concurrency", 2) or 2)
-            with self.jobs.lock:
-                active_count = sum(1 for j in self.jobs.jobs.values() if job_center.is_active(j.get("status")))
-            if active_count >= max_conc:
-                raise ValueError(f"当前运行中的任务已达上限（{max_conc} 个并发），请等待完成后再提交")
-        # 按模型 / 连接配置的并发上限：超限时排队等待，而不是直接拒绝提交。
+    def apply_job_limits(self, user: dict[str, Any], sys_cfg: dict[str, Any]) -> int | None:
+        cap = None if user.get("role") == "admin" else int(sys_cfg.get("max_user_concurrency") or 2)
+        # Each account owns its gate. The single ordinary-user setting must allow
+        # the full quota even when every task uses the same model and connection.
         self.jobs.apply_runtime_limits({
-            "max_total": sys_cfg.get("max_job_concurrency"),
-            "max_per_model": sys_cfg.get("max_model_concurrency"),
-            "max_per_connection": sys_cfg.get("max_connection_concurrency"),
+            "max_total": cap if cap is not None else sys_cfg.get("max_job_concurrency"),
+            "max_per_model": cap if cap is not None else sys_cfg.get("max_model_concurrency"),
+            "max_per_connection": cap if cap is not None else sys_cfg.get("max_connection_concurrency"),
         })
         self.jobs.retry_policy.max_attempts = max(
             1, min(10, int(sys_cfg.get("job_retry_max_attempts", 3) or 3))
         )
+        return cap
+
+    def create_job(self, payload: dict[str, Any], request_headers: dict[str, str] | None = None) -> dict[str, Any]:
+        # Serialize admission through registration, never through generation itself.
         with self.storage_lock:
+            user = self.db.get_user_by_id(self.user_id)
+            if not user or user["status"] != "active":
+                raise ValueError("账号不可用")
+            cap = self.apply_job_limits(user, self.db.get_system_settings())
+            if cap is not None:
+                with self.jobs.lock:
+                    active = sum(job_center.is_active(j.get("status")) for j in self.jobs.jobs.values())
+                if active >= cap:
+                    raise ValueError(f"当前账号已达上限（{cap} 个任务，图片和视频共用，含排队），请等待完成后再提交")
+            self.db.check_user_quota(self.user_id)
             return self.jobs.create(payload, request_headers=request_headers)
 
 
@@ -599,6 +604,15 @@ class UserWorkspaceManager:
         with self._lock:
             self._workspaces.pop(user_id, None)
 
+    def refresh_user_limits(self) -> None:
+        with self._lock:
+            workspaces = list(self._workspaces.values())
+        for ws in workspaces:
+            with ws.storage_lock:
+                user = self.db.get_user_by_id(ws.user_id)
+                if user and user.get("role") != "admin":
+                    ws.apply_job_limits(user, self.db.get_system_settings())
+
     def for_user(self, user_id: str) -> UserWorkspace:
         with self._lock:
             ws = self._workspaces.get(user_id)
@@ -659,6 +673,7 @@ class UserWorkspaceManager:
                 jobs=jobs,
                 agent=None,  # populated below
             )
+            ws.apply_job_limits(user, self.db.get_system_settings())
             ws.agent = AgentManager(
                 output_dir,
                 dispatch_job=ws.create_job,

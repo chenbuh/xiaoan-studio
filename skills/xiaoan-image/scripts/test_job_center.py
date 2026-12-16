@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -663,6 +664,143 @@ class TaskCenterHttpTests(unittest.TestCase):
         self.assertEqual(payload["retried_from"], "h6")
         self.assertEqual(payload["job"]["id"], "newjob")
         self.assertEqual(captured[0]["retry_of"], "h6")
+
+    def _ordinary_user(self, username="studio_member"):
+        from test_auth_and_admin import _Client
+        creds = {"username": username, "password": "TestMember#235"}
+        status, data = self.client.post_json("/api/admin/users/create", creds)
+        self.assertEqual(status, 201, data)
+        client = _Client(self.base_url)
+        status, data = client.post_json("/api/auth/login", creds)
+        self.assertEqual(status, 200, data)
+        return client, self.ws_mgr.for_user(data["user"]["id"])
+
+    def test_atomic_submission_and_live_limit(self) -> None:
+        client, ws = self._ordinary_user()
+        lock = ws.storage_lock
+        barrier = threading.Barrier(6, timeout=10)
+
+        class Together:
+            def __enter__(self):
+                barrier.wait()
+                lock.acquire()
+
+            def __exit__(self, *args):
+                lock.release()
+
+        def create(payload, request_headers=None):
+            with ws.jobs.lock:
+                job = dict(payload, status="queued")
+                ws.jobs.jobs[job["id"]] = job
+                return job
+
+        def submit(i):
+            try:
+                ws.create_job({"id": str(i), "media_type": "image" if i % 2 else "video"})
+                return True
+            except ValueError as exc:
+                self.assertIn("上限", str(exc))
+                return False
+
+        ws.jobs.create = create
+        ws.storage_lock = Together()
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            accepted = sum(pool.map(submit, range(6)))
+        ws.storage_lock = lock
+        self.assertEqual(accepted, 2)
+        self.assertEqual(ws.jobs.gate.limits()["max_total"], 2)
+        status, _ = self.client.post_json("/api/admin/settings", {"max_user_concurrency": 1})
+        self.assertEqual(status, 200)
+        self.assertEqual(ws.jobs.gate.limits()["max_total"], 1)
+        self.assertEqual(len(ws.jobs.jobs), 2)
+        self.assertFalse(submit(8))
+        self.assertEqual(self.ws.jobs.gate.limits()["max_total"], 4)
+        status, _ = client.get_json("/api/jobs/center/limits?max_total=4")
+        self.assertEqual(status, 403)
+        self.assertEqual(ws.jobs.gate.limits()["max_total"], 1)
+        for job in ws.jobs.jobs.values():
+            job["status"] = "completed"
+        self.assertTrue(submit(9))
+
+    def test_ten_tasks_on_one_model_and_connection(self) -> None:
+        first = self._ordinary_user("member_one")
+        status, _ = self.client.post_json("/api/admin/settings", {"max_user_concurrency": 10})
+        self.assertEqual(status, 200)
+        accounts = [first, self._ordinary_user("member_two")]
+
+        def fill(account):
+            client, ws = account
+            self.assertEqual(client.get_json("/api/jobs/center")[1]["concurrency"]["limits"], {
+                "max_total": 10, "max_per_model": 10, "max_per_connection": 10,
+            })
+
+            def create(payload, request_headers=None):
+                slot = ws.jobs.gate.acquire("same-model", "same-connection", timeout=0)
+                self.addCleanup(slot)
+                job = dict(payload, status="running")
+                ws.jobs.jobs[job["id"]] = job
+                return job
+
+            ws.jobs.create = create
+            for i in range(10):
+                ws.create_job({"id": str(i), "media_type": "image"})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(fill, accounts))
+        for client, ws in accounts:
+            self.assertEqual(client.get_json("/api/jobs/center")[1]["concurrency"]["in_flight"], 10)
+            same_account = self.ws_mgr.for_user(ws.user_id)
+            self.assertIs(same_account, ws)
+            with self.assertRaisesRegex(ValueError, "上限"):
+                same_account.create_job({"id": "extra", "media_type": "video"})
+        self.assertEqual(self.ws.jobs.gate.limits(), {
+            "max_total": 4, "max_per_model": 2, "max_per_connection": 2,
+        })
+
+    def test_retry_shares_account_limit(self) -> None:
+        client, ws = self._ordinary_user()
+        self.client.post_json("/api/admin/settings", {"max_user_concurrency": 1})
+        ws.jobs.jobs["video"] = {"id": "video", "status": "running", "media_type": "video"}
+        ws.jobs.jobs["old"] = {"id": "old", "status": "failed", "media_type": "image"}
+        self.assertTrue(ws.jobs._save_retry_spec("old", {"prompt": "tree", "count": 1}))
+        ws.jobs.create = lambda payload, request_headers=None: {"id": "new", "status": "queued"}
+        status, data = client.post_json("/api/jobs/old/retry", {})
+        self.assertEqual(status, 400, data)
+        self.assertIn("上限", data["error"])
+        self.assertNotIn("retried_to", ws.jobs.jobs["old"])
+        ws.jobs.jobs["video"]["status"] = "completed"
+        self.assertEqual(client.post_json("/api/jobs/old/retry", {})[0], 202)
+
+    def test_batch_poll_only_changed_jobs(self) -> None:
+        self._seed("one", status="running")
+        self._seed("two", status="queued", media_type="video")
+        url = "/api/jobs/poll?ids="
+        status, first = self.client.get_json(url + "one,two")
+        self.assertEqual(status, 200, first)
+        self.assertEqual([j["id"] for j in first["items"]], ["one", "two"])
+        query = url + ",".join(f"{k}:{v}" for k, v in first["versions"].items())
+        self.assertEqual(self.client.get_json(query)[1]["items"], [])
+        self.ws.jobs.jobs["one"]["result"] = {"images": [{"url": "/a", "output": "/tmp/a.png"}]}
+        changed = self.client.get_json(query)[1]["items"]
+        self.assertEqual([j["id"] for j in changed], ["one"])
+        self.assertEqual(changed[0]["result"]["images"][0]["output"], "a.png")
+        self.ws.jobs.jobs["one"].update(status="completed")
+        self.ws.jobs.jobs["two"].update(status="running", progress=["progress=32%"])
+        self.assertEqual([j["status"] for j in self.client.get_json(query)[1]["items"]], ["completed", "running"])
+        video_query = url + "two:" + self.client.get_json(url + "two")[1]["versions"]["two"]
+        self.ws.jobs.jobs["two"]["progress"].append("progress=32% elapsed=10s")
+        self.assertEqual(self.client.get_json(video_query)[1]["items"], [])
+        self.ws.jobs.jobs["two"]["progress"].append("progress=73% elapsed=20s")
+        self.assertEqual(self.client.get_json(video_query)[1]["items"][0]["id"], "two")
+        self.ws.jobs.jobs["two"]["saving"] = True
+        saving = self.client.get_json(url + "two")[1]
+        self.ws.jobs.jobs["two"].update(status="failed", saving=False, save_failed=True)
+        failed = self.client.get_json(url + "two:" + saving["versions"]["two"])[1]
+        self.assertTrue(failed["items"][0]["save_failed"])
+        self.assertEqual(self.client.get_json(url + "one:invalid")[0], 400)
+        self.assertEqual(self.client.get_json(url + ",".join(["one"] * 51))[0], 400)
+        client, _ = self._ordinary_user()
+        self.assertEqual(client.get_json(url + "one,two")[1], {"items": [], "versions": {}})
 
     def test_concurrency_limits_endpoint(self) -> None:
         status, payload = self.client.get_json(

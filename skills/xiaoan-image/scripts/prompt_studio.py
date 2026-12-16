@@ -30,7 +30,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
@@ -3148,7 +3148,9 @@ class Gallery:
                 archive_path.unlink(missing_ok=True)
                 raise
 
-    def _decorate_media_list(self, raw_items: object) -> list[dict[str, Any]]:
+    def _decorate_media_list(
+        self, raw_items: object, *, upload: bool = True, upload_batch: str = "",
+    ) -> list[dict[str, Any]]:
         decorated_items: list[dict[str, Any]] = []
         if not isinstance(raw_items, list):
             return decorated_items
@@ -3163,9 +3165,10 @@ class Gallery:
             except (OSError, ValueError):
                 decorated_items.append(item)
                 continue
-            rel = path.relative_to(self.output_dir).as_posix()
-            mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            self.object_store.put_file(self.storage_user_id, rel, path, mime)
+            if upload and (not upload_batch or item.get("batch_id") == upload_batch):
+                rel = path.relative_to(self.output_dir).as_posix()
+                mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+                self.object_store.put_file(self.storage_user_id, rel, path, mime)
             item.update(id=media_id, url=f"/api/gallery/image?id={media_id}")
             decorated_items.append(item)
         return decorated_items
@@ -3173,7 +3176,9 @@ class Gallery:
     def record_job(self, job: dict[str, Any], payload: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
         decorated = dict(result)
         refs = self.hydrate_references(job.get("reference_files") or payload.get("reference_files"))
-        imgs = self._decorate_media_list(result.get("images", []))
+        # A continuation includes already persisted images from earlier batches.
+        batch_id = clean((result.get("current_batch") or {}).get("id"))
+        imgs = self._decorate_media_list(result.get("images", []), upload_batch=batch_id)
         if refs:
             for it in imgs:
                 it.setdefault("references", refs)
@@ -3594,7 +3599,7 @@ class Jobs:
             "completed_at", "status", "prompt", "model", "connection_id",
             "connection_name", "protocol", "project_id", "aspect_ratio",
             "resolution", "seconds", "task_mode", "remote_task_id",
-            "remote_status", "error", "count", "concurrency",
+            "remote_status", "error", "count", "concurrency", "save_failed",
             # 任务中心字段
             "attempts", "max_attempts", "error_kind", "retryable", "resumable",
             "cancel_requested", "request_id", "queue_reason", "interrupted_at",
@@ -3826,7 +3831,7 @@ class Jobs:
             "note": note,
         }
 
-    def retry(self, job_id: str) -> dict[str, Any]:
+    def retry(self, job_id: str, *, submit: Callable | None = None) -> dict[str, Any]:
         """Resubmit a finished job as a brand-new task using its recorded inputs."""
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", clean(job_id)):
             raise ValueError("invalid job id")
@@ -3848,7 +3853,7 @@ class Jobs:
         payload["model"] = clean(job.get("model")) or clean(payload.get("model"))
         if clean(job.get("connection_id")):
             payload["connection_id"] = clean(job.get("connection_id"))
-        created = self.create(payload)
+        created = (submit or self.create)(payload)
         self._set_job_fields(job_id, retried_to=created.get("id", ""), updated_at=now_iso())
         return {"retried_from": job_id, "job": created}
 
@@ -5019,9 +5024,25 @@ class Jobs:
                 terminal = dict(job, status=status, updated_at=completed_at, completed_at=completed_at,
                                 remote_task_id=batch_result.get("remote_task_id") or job.get("remote_task_id", ""),
                                 error=error[:1000], result=merged)
-                terminal["result"] = self.gallery.record_job(terminal, payload, merged)
+                # The final result can include images without a partial progress event.
+                # Keep a complete local preview even if persistence later fails.
+                previews = self.gallery._decorate_media_list(merged["images"], upload=False)
                 with self.lock:
-                    job.update(terminal)
+                    job["saving"] = bool(batch_result.get("images"))
+                    job["result"] = {**merged, "images": previews}
+                    job["updated_at"] = now_iso()
+                try:
+                    terminal["result"] = self.gallery.record_job(terminal, payload, merged)
+                except Exception:
+                    # A storage failure must not resubmit a paid generation.
+                    self._set_job_fields(
+                        job_id, status=job_center.FAILED, saving=False, save_failed=True, updated_at=now_iso(),
+                        completed_at=now_iso(), retryable=False, queue_reason="",
+                        error="保存生成结果失败，请检查存储服务。已生成的图片请先下载备份。",
+                    )
+                    return
+                with self.lock:
+                    job.update(terminal, saving=False)
 
             started_at = now_iso()
             job.update(status=job_center.RUNNING, started_at=started_at, updated_at=started_at,
@@ -5052,9 +5073,10 @@ class Jobs:
                         try:
                             p_item = json.loads(stripped[len("[partial_json] "):])
                             if isinstance(p_item, dict):
-                                partial_images.append(p_item)
+                                # generate.py has saved this file locally. Publish its preview
+                                # without waiting for S3 or uploading previous images again.
+                                partial_images.extend(self.gallery._decorate_media_list([p_item], upload=False))
                                 partial_images.sort(key=lambda x: int(x.get("index") or 0))
-                                decorated_partial = self.gallery._decorate_media_list(partial_images)
                                 with self.lock:
                                     running_batch = {**batch, "status": "running"}
                                     live_merged = merge_generation_batch(
@@ -5066,9 +5088,9 @@ class Jobs:
                                             "model": job["model"],
                                             "requested": batch["count"],
                                             "concurrency": batch["concurrency"],
-                                            "succeeded": len(decorated_partial),
+                                            "succeeded": len(partial_images),
                                             "failed": 0,
-                                            "images": decorated_partial,
+                                            "images": partial_images,
                                             "failures": [],
                                         },
                                         "running",
@@ -5158,6 +5180,43 @@ class Jobs:
             current = copy.deepcopy(self.jobs[job_id]) if job_id in self.jobs else None
         return current or self.gallery.historical_job(job_id)
 
+    @staticmethod
+    def _poll_version(job: dict[str, Any]) -> str:
+        # Ignore log timestamps and elapsed time. Only visible changes need a new payload.
+        fields = ("status", "started_at", "completed_at", "queue_reason", "attempts", "error",
+                  "warning", "remote_task_id", "remote_status", "saving", "save_failed")
+        state = [job.get(k) for k in fields]
+        result = job.get("result") or {}
+        for key in ("images", "videos"):
+            state.append([(item.get("url"), item.get("remote_url"), item.get("output"))
+                          for item in result.get(key) or []])
+        if job.get("media_type") == "video":
+            for line in reversed(job.get("progress") or []):
+                match = re.search(r"^\[downloading\]|progress=\d+(?:\.\d+)?%", str(line))
+                if match:
+                    state.append(match.group())
+                    break
+        return hashlib.blake2s(json.dumps(state).encode(), digest_size=8).hexdigest()
+
+    def poll(self, ids: str) -> dict[str, Any]:
+        parts = ids.split(",")
+        if len(parts) > 50 or any(
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,80}(?::[0-9a-f]{16})?", part) for part in parts
+        ):
+            raise ValueError("每次须查询 1–50 个有效任务")
+        versions = {}
+        items = []
+        with self.lock:
+            for part in parts:
+                jid, _, known = part.partition(":")
+                job = self.jobs.get(jid)
+                if job is None or jid in versions:
+                    continue
+                versions[jid] = self._poll_version(job)
+                if versions[jid] != known:
+                    items.append(copy.deepcopy(job))
+        return {"items": items, "versions": versions}
+
     def _summary(self, job: dict[str, Any]) -> dict[str, Any]:
         result = job.get("result") or {}
         media_type = clean(job.get("media_type") or result.get("media_type")) or ("video" if result.get("videos") else "image")
@@ -5176,7 +5235,9 @@ class Jobs:
             "project_id": clean(job.get("project_id")) or "default",
             "name": job.get("name", ""),
             "status": status,
-            "status_label": job_center.status_label(status),
+            "status_label": "正在保存" if job.get("saving") else job_center.status_label(status),
+            "saving": bool(job.get("saving")),
+            "save_failed": bool(job.get("save_failed")),
             "status_hint": job_center.status_hint(status),
             "created_at": job.get("created_at", ""),
             "started_at": job.get("started_at", ""),
@@ -6138,7 +6199,10 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     status.update({"authenticated": False, "user": None, "csrf_token": ""})
                     if status["oauth_enabled"]:
-                        status["oauth_pending"] = db.pending_oauth_link(self._oauth_link_ticket())
+                        pending, reason = db.oauth_link_status(self._oauth_link_ticket())
+                        status["oauth_pending"] = pending
+                        if reason:
+                            status["oauth_link_error"] = reason
                 self.json_response(status); return
 
             if parsed_path.path == "/api/auth/captcha":
@@ -6668,6 +6732,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.json_response(snapshot)
                 return
             if parsed_path.path == "/api/jobs/center/limits":
+                if db is not None and (not session or session["user"]["role"] != "admin"):
+                    self.json_response({"error": "仅管理员可修改并发限制"}, HTTPStatus.FORBIDDEN)
+                    return
                 query = parse_qs(parsed_path.query)
                 try:
                     limits = ws.jobs.apply_runtime_limits({
@@ -6683,6 +6750,21 @@ class Handler(BaseHTTPRequestHandler):
             if parsed_path.path.startswith("/api/jobs/"):
                 if db is not None and self._is_enum_locked(session):
                     self.json_response({"error": "异常枚举请求过于频繁，已被临时限制"}, HTTPStatus.TOO_MANY_REQUESTS); return
+                if parsed_path.path == "/api/jobs/poll":
+                    ids = parse_qs(parsed_path.query).get("ids", [""])[0]
+                    try:
+                        changes = ws.jobs.poll(ids)
+                    except ValueError as exc:
+                        self.json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    if db is not None:
+                        if any(part.partition(":")[0] not in changes["versions"] for part in ids.split(",")):
+                            if self._record_enum_miss(session, client_ip, "job:poll"):
+                                self.json_response({"error": "异常枚举请求过于频繁，已被临时限制"}, HTTPStatus.TOO_MANY_REQUESTS)
+                                return
+                        changes = self._sanitize_job_for_client(changes)
+                    self.json_response(changes)
+                    return
                 jid = parsed_path.path.rsplit("/", 1)[-1]
                 job = ws.jobs.get(jid)
                 if not job:
@@ -6912,7 +6994,7 @@ class Handler(BaseHTTPRequestHandler):
                     if "oauth_link_id" in payload:
                         request_id = clean(payload.get("oauth_link_id"))
                         if not ticket or not request_id:
-                            raise ValueError("绑定请求已过期，请重新授权")
+                            raise ValueError("未收到完整的绑定信息，请在同一浏览器重新使用主站登录")
                         if self._current_session():
                             raise ValueError("当前已登录，请刷新后从个人资料页绑定")
                         oauth_link = (ticket, request_id)
@@ -7133,7 +7215,10 @@ class Handler(BaseHTTPRequestHandler):
                     if path == "/api/admin/invites/disable":
                         self.json_response(db.disable_invite(user, clean(payload.get("code")), ip=client_ip)); return
                     if path == "/api/admin/settings":
-                        self.json_response(db.update_system_settings(user, payload, ip=client_ip)); return
+                        settings = db.update_system_settings(user, payload, ip=client_ip)
+                        if "max_user_concurrency" in payload and self.server.workspace_manager is not None:
+                            self.server.workspace_manager.refresh_user_limits()
+                        self.json_response(settings); return
                     if path == "/api/admin/cleanup/run":
                         self.json_response(db.run_cleanup(
                             dry_run=bool(payload.get("dry_run")),
@@ -7274,7 +7359,7 @@ class Handler(BaseHTTPRequestHandler):
             job_retry_match = re.fullmatch(r"/api/jobs/([A-Za-z0-9_-]{1,80})/retry", path)
             if job_retry_match:
                 try:
-                    retried = ws.jobs.retry(job_retry_match.group(1))
+                    retried = ws.jobs.retry(job_retry_match.group(1), submit=ws.create_job)
                 except ValueError as exc:
                     self.json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST); return
                 if db is not None:

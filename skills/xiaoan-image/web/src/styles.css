@@ -5407,8 +5407,17 @@ a {
   display: flex;
   align-items: center;
   gap: 7px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.ka-parallel-badge,
+.ka-parallel-pill {
+  flex: none;
+  white-space: nowrap;
 }
 
 .ka-parallel-badge {

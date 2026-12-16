@@ -2243,23 +2243,28 @@ class AuthDB:
             return ticket
 
     def pending_oauth_link(self, ticket: str) -> dict[str, Any] | None:
+        return self.oauth_link_status(ticket)[0]
+
+    def oauth_link_status(self, ticket: str) -> tuple[dict[str, Any] | None, str]:
+        """Read only. A missing browser cookie is not evidence of expiry."""
         if not ticket:
-            return None
+            return None, "missing_cookie"
         key = self.crypto.hash_token(ticket)
         with self._lock, self._connect() as conn:
-            row = conn.execute("SELECT * FROM pending_oauth_links WHERE ticket_hash=? AND expires_at>?",
-                               (key, time.time())).fetchone()
+            row = conn.execute("SELECT * FROM pending_oauth_links WHERE ticket_hash=?", (key,)).fetchone()
         if not row:
-            return None
+            return None, "unavailable"
+        if row["expires_at"] <= time.time():
+            return None, "expired"
         cfg = self.get_oauth_config()
         if not cfg["oauth_enabled"]:
-            return None
+            return None, "config_changed"
         payload = json.loads(self.crypto.decrypt_secret(row["payload_enc"], f"oauth_link:{key}"))
         if payload["context"] != self._link_context(cfg):
-            return None
+            return None, "config_changed"
         info = payload["userinfo"]
         return {"id": row["request_id"], "name": info.get("username") or info.get("display_name") or "主站用户",
-                "quick_register": cfg["oauth_auto_register"], "expires_at": row["expires_at"]}
+                "quick_register": cfg["oauth_auto_register"], "expires_at": row["expires_at"]}, ""
 
     def cancel_oauth_link(self, ticket: str) -> None:
         if ticket:
