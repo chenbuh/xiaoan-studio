@@ -1,4 +1,4 @@
-import { BUILTIN_VIDEO_SPECS, isSdjVideoModel, publicImageHost } from './imageModels'
+import { BUILTIN_VIDEO_SPECS, GEMINI_OMNI, JSON_VIDEO_MODELS, KLING_PREVIEW, isJsonVideoModel, publicImageHost, supportsVideoDraft, usesFixedVideoSpecs, videoModelSpec } from './imageModels'
 
 const SDJ_RATIOS = ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'] as const
 
@@ -45,6 +45,17 @@ const SDJ_RULES: Record<string, SdjRule> = {
     maxImages: 30, maxVideos: 5, maxAudios: 10,
     modes: ['generate'], supportsDraft: false,
   },
+}
+
+for (const model of JSON_VIDEO_MODELS.filter(usesFixedVideoSpecs)) {
+  const spec = videoModelSpec(model)
+  SDJ_RULES[model] = {
+    resolutions: spec.resolutions,
+    minSeconds: spec.min_seconds, maxSeconds: spec.max_seconds, minSecondsWithVideo: spec.min_seconds,
+    maxImages: spec.max_reference_images ?? 0, maxVideos: spec.max_reference_videos ?? 0,
+    maxAudios: spec.max_reference_audios ?? 0,
+    modes: spec.modes, supportsDraft: supportsVideoDraft(model),
+  }
 }
 
 const FIRST_FRAME_ALIASES = ['first_frame', 'first_image', 'start_frame', 'image'] as const
@@ -143,6 +154,7 @@ function validateUpgradeRequest(
 ) {
   if (!rules.supportsDraft) throw new Error(`${model} 不支持样片升级，请使用 sdj-2.5`)
   if (!/^[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,119}$/.test(draftTaskId)) throw new Error('样片任务 ID 格式无效')
+  if (model === KLING_PREVIEW && tier !== '1080p') throw new Error('Kling 样片只能升级为 1080p')
   if (tier !== '1080p' && tier !== '4k') throw new Error('样片升级正片仅支持 1080p 或 4k 分辨率')
   if (payload.draft) throw new Error('样片升级请求不能同时开启生成样片')
   const rawTaskMode = String(payload.task_mode || '').trim().toLowerCase()
@@ -174,7 +186,7 @@ function validateUpgradeRequest(
 
 export function sdjVideoBody(modelInput: string, payload: Record<string, any>) {
   const model = String(modelInput || payload.model || '').trim().toLowerCase()
-  if (!isSdjVideoModel(model) || !(model in SDJ_RULES)) throw new Error(`不支持的 xiaoan-sdj 模型：${modelInput}`)
+  if (!isJsonVideoModel(model) || !(model in SDJ_RULES)) throw new Error(`不支持的 xiaoan-sdj 模型：${modelInput}`)
   const rules = SDJ_RULES[model]!
 
   for (const forbidden of ['callback_url', 'metadata', 'extra', 'tools', 'size']) {
@@ -184,15 +196,30 @@ export function sdjVideoBody(modelInput: string, payload: Record<string, any>) {
     }
   }
 
-  const rawRes = String(payload.resolution || '720p').trim()
-  const tier = resolutionTier(rawRes)
+  const fixed = usesFixedVideoSpecs(model)
+  const defaultRes = model === KLING_PREVIEW ? (payload.draft ? '480p' : '1080p') : '720p'
+  const rawRes = String(payload.resolution || defaultRes).trim()
+  const tier = fixed ? rawRes.toLowerCase() : resolutionTier(rawRes)
   if (!rules.resolutions.includes(tier)) {
     throw new Error(`${model} 支持的分辨率为 ${rules.resolutions.join('、')}`)
   }
   const resolution = ['480p', '720p', '1080p', '4k'].includes(rawRes.toLowerCase()) ? tier : rawRes.toLowerCase()
 
   const rawOmni = String(payload.omni_reference_task_type || '').trim()
-  if (rawOmni && model !== 'sdj-2.5') {
+  if (fixed) {
+    const unsupported = ['seed', 'frames', 'fps', 'camera_fixed', 'prompt_extend', 'service_tier',
+      'execution_expires_after', 'priority', 'output_format', 'video_format']
+    if (model !== GEMINI_OMNI) unsupported.push('negative_prompt')
+    if (model !== KLING_PREVIEW) unsupported.push('generate_audio', 'generateAudio', 'audio', 'return_last_frame', 'watermark')
+    for (const field of unsupported) {
+      if (firstPresent(payload, [field]) !== undefined) throw new Error(`${model} 不支持 ${field}`)
+    }
+    if (model === GEMINI_OMNI && payload.content?.length) throw new Error('Gemini Omni 请使用提示词与首帧或参考图')
+    if (model === 'sdj-2.6-flash' && rawOmni && !['reference', 'edit', 'extend'].includes(rawOmni)) {
+      throw new Error('Flash 只支持 reference、edit、extend')
+    }
+  }
+  if (rawOmni && model !== 'sdj-2.5' && model !== 'sdj-2.6-flash') {
     throw new Error(`${model} 不支持 omni_reference_task_type 参数`)
   }
 
@@ -302,7 +329,7 @@ export function sdjVideoBody(modelInput: string, payload: Record<string, any>) {
   }
   if (draft) {
     if (!rules.supportsDraft) throw new Error(`${model} 不支持生成样片，请使用 sdj-2.5`)
-    if (tier !== '480p') throw new Error('sdj-2.5 生成样片必须选择 480p 分辨率')
+    if (tier !== '480p') throw new Error(`${model} 生成样片必须选择 480p 分辨率`)
   }
 
   const hasDuration = payload.duration !== undefined && payload.duration !== null || payload.seconds !== undefined && payload.seconds !== null
@@ -313,12 +340,19 @@ export function sdjVideoBody(modelInput: string, payload: Record<string, any>) {
   if (mode === 'auto') mode = 'generate'
   if (!rules.modes.includes(mode)) throw new Error(`${model} 不支持 ${mode} 任务模式`)
 
+  if (model === KLING_PREVIEW && tier === '480p' && !draft) throw new Error('Kling 480p 仅用于样片')
+  if (model === GEMINI_OMNI && lastFrame) throw new Error('Gemini Omni 不支持尾帧')
+  if (fixed && firstFrame && (videos.length || audios.length)) throw new Error('首尾帧和参考素材不能混用')
+  if (model === 'sdj-2.6-flash' && mode !== 'generate' && !(images.length || videos.length || audios.length)) {
+    throw new Error('参考、编辑或延长需要参考素材')
+  }
   const allUrls = [...images, ...videos, ...audios, ...(firstFrame ? [firstFrame] : []), ...(lastFrame ? [lastFrame] : [])]
   if (new Set(allUrls).size !== allUrls.length) throw new Error('同一请求内不能重复提交相同的素材链接')
   if (lastFrame && !firstFrame) throw new Error('提供尾帧时必须同时提供首帧')
   if ((firstFrame || lastFrame) && images.length) throw new Error('首帧 / 首尾帧模式不能与参考图混用')
 
-  const ratioRaw = String(payload.ratio || payload.aspect_ratio || '').trim()
+  const ratioRaw = String(payload.ratio || payload.aspect_ratio || (fixed ? '16:9' : '')).trim()
+  if (fixed && !videoModelSpec(model).ratios.includes(ratioRaw)) throw new Error(`${model} 不支持画幅 ${ratioRaw}`)
   const ratio = ratioRaw.toLowerCase() === 'auto' ? '' : ratioRaw
   if (ratio === 'adaptive') throw new Error('xiaoan-sdj 不支持 adaptive 画幅，请选择固定画幅')
   if (ratio && !(SDJ_RATIOS as readonly string[]).includes(ratio)) {
@@ -333,7 +367,7 @@ export function sdjVideoBody(modelInput: string, payload: Record<string, any>) {
   if (images.length > imgLimit) throw new Error(`${model} 当前模式最多支持 ${imgLimit} 张参考图`)
   if (videos.length > vidLimit) throw new Error(`${model} 当前模式最多支持 ${vidLimit} 段参考视频`)
   if (audios.length > audLimit) throw new Error(`${model} 当前模式最多支持 ${audLimit} 段参考音频`)
-  if (['edit', 'extend'].includes(mode) && !videos.length) throw new Error('sdj-2.5 视频编辑或延长模式需要至少 1 段参考视频')
+  if (['edit', 'extend'].includes(mode) && !videos.length) throw new Error(`${model} 视频编辑或延长模式需要至少 1 段参考视频`)
 
   const body: Record<string, any> = {
     model,
@@ -413,6 +447,29 @@ export function sdjVideoBody(modelInput: string, payload: Record<string, any>) {
     body.output_format = fmt
   }
 
+  if (model === GEMINI_OMNI) {
+    body.seconds = body.duration
+    body.aspect_ratio = body.ratio
+    if (firstFrame) body.input_reference = firstFrame
+    delete body.duration
+    delete body.ratio
+    delete body.first_frame
+  } else if (model === 'sdj-2.6' || model === 'sdj-2.6-flash') {
+    if (mode !== 'generate') body.omni_reference_task_type = mode
+    if (!hasContent) {
+      body.content = [{ type: 'text', text: body.prompt }]
+      delete body.prompt
+      for (const [field, kind] of [
+        ['first_frame', 'image'], ['last_frame', 'image'], ['reference_images', 'image'],
+        ['reference_videos', 'video'], ['reference_audios', 'audio'],
+      ] as const) {
+        if (!body[field]) continue
+        const type = kind + '_url'
+        for (const url of [body[field]].flat()) body.content.push({ type, role: field.replace(/s$/, ''), [type]: { url } })
+        delete body[field]
+      }
+    }
+  }
   return body
 }
 

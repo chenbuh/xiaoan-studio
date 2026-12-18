@@ -124,7 +124,7 @@ def build_generation_manifest(
                 manifest[key] = job[key] if key in job else payload[key]
         if isinstance(result.get("usage"), dict):
             manifest["usage"] = result["usage"]
-    elif sdj_video.is_sdj_model(job.get("model")):
+    elif sdj_video.is_json_model(job.get("model")):
         manifest["remote_status"] = result.get("remote_status") or job.get("remote_status", "")
         manifest["project_id"] = job.get("project_id", "default")
         for key in sdj_video.PARAMS:

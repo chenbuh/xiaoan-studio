@@ -671,8 +671,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--poll-interval", type=float, default=4.0, help="Poll interval seconds.")
     parser.add_argument("--no-progress", action="store_true")
     args = parser.parse_args()
-    if args.task_mode == "reference" and args.model not in ("happywan", "sdj-2.5"):
-        parser.error("reference 任务模式适用于 HappyWan 或 sdj-2.5")
+    if args.task_mode == "reference" and args.model not in ("happywan", "sdj-2.5", "sdj-2.6-flash"):
+        parser.error("reference 任务模式适用于 HappyWan、sdj-2.5 或 sdj-2.6-flash")
     if not args.output:
         filename = datetime.now().strftime("video-%Y%m%d-%H%M%S-%f.mp4")
         args.output = str(DEFAULT_OUTPUT_DIR / filename)
@@ -686,7 +686,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     is_happywan = args.model == "happywan"
-    is_sdj = sdj_video.is_sdj_model(args.model)
+    is_sdj = sdj_video.is_json_model(args.model)
     is_h3 = h3_video.is_h3_model(args.model)
     if is_h3:
         args.model = h3_video.MODEL
@@ -818,7 +818,7 @@ def main() -> int:
                     sdj_payload["duration"] = extra_payload.get("duration") if extra_payload.get("duration") is not None else seconds
             submit_body = sdj_video.body(sdj_payload)
             args.resolution = submit_body.get("resolution", args.resolution)
-            args.aspect_ratio = submit_body.get("ratio") or ""
+            args.aspect_ratio = submit_body.get("ratio") or submit_body.get("aspect_ratio") or ""
             seconds = submit_body.get("duration") or (max(1, round(submit_body["frames"] / 24)) if "frames" in submit_body else seconds)
         elif is_h3 and args.resume_task_id:
             happywan.task_id(args.resume_task_id)

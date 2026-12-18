@@ -464,6 +464,12 @@ export function estimateVideoJobCost(opts: {
   if (modelKey === 'happywan') {
     return { kind: 'unknown', ctaSuffix: '', tooltip: '按所选清晰度的每秒单价结算。计费秒数为实际输出秒数，加上所有参考视频总时长四舍五入后的秒数。' }
   }
+  if (modelKey.startsWith('sdj-2.6')) {
+    return { kind: 'unknown', ctaSuffix: '', tooltip: '按分辨率、是否带参考视频和输出秒数计费。延长仅计新增片段。' }
+  }
+  if (modelKey === 'kling-4.5-preview' || modelKey === 'gemini-omni-1.2-flash') {
+    return { kind: 'unknown', ctaSuffix: '', tooltip: '按所选分辨率的每秒单价和成片秒数计费。' }
+  }
   if (modelKey.startsWith('sdj-')) {
     return { kind: 'unknown', ctaSuffix: '', tooltip: '按所选模型、分辨率和实际成片秒数结算；480p/720p 携带参考视频不额外收费，1080p/4k 携带参考视频按实际成片秒数加收。' }
   }

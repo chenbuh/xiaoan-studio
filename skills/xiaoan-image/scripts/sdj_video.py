@@ -1,4 +1,4 @@
-"""xiaoan-sdj video request validation, polling, and authenticated download transport."""
+"""Shared /v1/videos transport and model validation for SDJ, Kling and Gemini Omni."""
 from __future__ import annotations
 
 import re
@@ -6,9 +6,14 @@ import time
 from urllib.parse import urlsplit
 
 import happywan
+from pricing_catalog import BUILTIN_VIDEO_SPECS
 from seedream import TransientError, _public_url, request_json
 
-MODELS = ("sdj-2.0", "sdj-2.0-fast", "sdj-2.0-mini", "sdj-2.5", "sdj-2.5-flash")
+MODELS = ("sdj-2.0", "sdj-2.0-fast", "sdj-2.0-mini", "sdj-2.5", "sdj-2.5-flash", "sdj-2.6-flash", "sdj-2.6")
+KLING = "kling-4.5-preview"
+OMNI = "gemini-omni-1.2-flash"
+JSON_MODELS = (*MODELS, KLING, OMNI)
+FIXED_SPECS = ("sdj-2.6", "sdj-2.6-flash", KLING, OMNI)
 RATIOS = ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9")
 PARAMS = (
     "task_mode",
@@ -107,7 +112,27 @@ MODEL_RULES = {
 }
 
 
+# Use the same limits as the model catalog for the fixed-preset APIs.
+for _name in FIXED_SPECS:
+    _spec = BUILTIN_VIDEO_SPECS[_name]
+    MODEL_RULES[_name] = {
+        "resolutions": _spec["resolutions"],
+        "min_seconds": _spec["min_seconds"],
+        "min_seconds_with_video": _spec["min_seconds"],
+        "max_seconds": _spec["max_seconds"],
+        "max_images": _spec["max_reference_images"],
+        "max_videos": _spec["max_reference_videos"],
+        "max_audios": _spec["max_reference_audios"],
+        "modes": _spec["modes"],
+        "supports_draft": _name == KLING,
+    }
+
+
 def is_sdj_model(model: object) -> bool:
+    return str(model or "").strip().lower() in MODELS
+
+
+def is_json_model(model: object) -> bool:
     return str(model or "").strip().lower() in MODEL_RULES
 
 
@@ -155,8 +180,8 @@ def _resolution_tier(raw: str) -> str:
 
 def _normalize_resolution(model: str, raw: object) -> str:
     text = str(raw or "720p").strip()
-    tier = _resolution_tier(text)
     allowed = MODEL_RULES[model]["resolutions"]
+    tier = text.lower() if model in FIXED_SPECS else _resolution_tier(text)
     if tier not in allowed:
         raise ValueError(f"{model} 支持的分辨率为 {', '.join(allowed)}")
     return tier if text.lower() in allowed else text.lower()
@@ -195,6 +220,8 @@ def _validate_upgrade_request(
     if not rules["supports_draft"]:
         raise ValueError(f"{model} 不支持样片升级，请使用 sdj-2.5")
     happywan.task_id(draft_task_id)
+    if model == KLING and tier != "1080p":
+        raise ValueError("Kling 样片只能升级为 1080p")
     if tier not in ("1080p", "4k"):
         raise ValueError("样片升级正片仅支持 1080p 或 4k 分辨率")
     if payload.get("draft"):
@@ -220,7 +247,7 @@ def _validate_upgrade_request(
     return {"model": model, "draft_task_id": draft_task_id, "resolution": resolution}
 
 
-def body(payload: dict) -> dict:
+def _validated_inputs(payload: dict) -> dict:
     model = str(payload.get("model") or "").strip().lower()
     if model not in MODEL_RULES:
         raise ValueError(f"不支持的 xiaoan-sdj 模型：{model}")
@@ -230,12 +257,27 @@ def body(payload: dict) -> dict:
         if payload.get(bad_key) not in (None, "", {}, []):
             raise ValueError(f"xiaoan-sdj 接口不开放 {bad_key} 字段")
 
-    raw_res = payload.get("resolution") or "720p"
+    default_res = ("480p" if payload.get("draft") else "1080p") if model == KLING else "720p"
+    raw_res = payload.get("resolution") or default_res
     resolution = _normalize_resolution(model, raw_res)
-    tier = _resolution_tier(resolution)
+    tier = resolution if model in FIXED_SPECS else _resolution_tier(resolution)
 
     raw_omni = str(payload.get("omni_reference_task_type") or "").strip()
-    if raw_omni and model != "sdj-2.5":
+    if model in FIXED_SPECS:
+        forbidden = ["seed", "frames", "fps", "camera_fixed", "prompt_extend", "service_tier",
+                     "execution_expires_after", "priority", "output_format", "video_format"]
+        if model != OMNI:
+            forbidden.append("negative_prompt")
+        if model != KLING:
+            forbidden.extend(("generate_audio", "generateAudio", "audio", "return_last_frame", "watermark"))
+        for field in forbidden:
+            if _first_present(payload, (field,)) is not None:
+                raise ValueError(f"{model} 不支持 {field}")
+        if model == OMNI and payload.get("content"):
+            raise ValueError("Gemini Omni 请使用提示词与首帧或参考图")
+        if raw_omni and model == "sdj-2.6-flash" and raw_omni not in ("reference", "edit", "extend"):
+            raise ValueError("Flash 只支持 reference、edit、extend")
+    if raw_omni and model not in ("sdj-2.5", "sdj-2.6-flash"):
         raise ValueError(f"{model} 不支持 omni_reference_task_type 参数")
 
     raw_content = payload.get("content")
@@ -348,13 +390,17 @@ def body(payload: dict) -> dict:
         last_frame = _public_media_url(raw_last) if raw_last else ""
 
     draft = payload.get("draft")
+    if model == KLING and tier == "480p" and not draft:
+        raise ValueError("Kling 480p 仅用于样片")
+    if model == OMNI and last_frame:
+        raise ValueError("Gemini Omni 不支持尾帧")
     if draft is not None and type(draft) is not bool:
         raise ValueError("draft 必须是布尔值")
     if draft:
         if not rules["supports_draft"]:
             raise ValueError(f"{model} 不支持生成样片，请使用 sdj-2.5")
         if tier != "480p":
-            raise ValueError("sdj-2.5 生成样片必须选择 480p 分辨率")
+            raise ValueError(f"{model} 生成样片必须选择 480p 分辨率")
 
     has_duration = payload.get("duration") is not None or payload.get("seconds") is not None
     has_frames = payload.get("frames") is not None and str(payload.get("frames")).strip() != ""
@@ -377,6 +423,13 @@ def body(payload: dict) -> dict:
     if model == "sdj-2.5":
         result["omni_reference_task_type"] = "auto" if mode == "generate" else mode
 
+    if model == "sdj-2.6-flash" and mode != "generate":
+        if not (images or videos or audios):
+            raise ValueError("参考、编辑或延长需要参考素材")
+        result["omni_reference_task_type"] = mode
+    if model in FIXED_SPECS and first_frame and (videos or audios):
+        raise ValueError("首尾帧和参考素材不能混用")
+
     all_urls = [*images, *videos, *audios, *([first_frame] if first_frame else []), *([last_frame] if last_frame else [])]
     if len(all_urls) != len(set(all_urls)):
         raise ValueError("同一请求内不能重复提交相同的素材链接")
@@ -387,6 +440,10 @@ def body(payload: dict) -> dict:
         raise ValueError("首帧 / 首尾帧模式不能与 reference_images 混用")
 
     ratio_raw = str(payload.get("ratio") or payload.get("aspect_ratio") or "").strip()
+    if model in FIXED_SPECS:
+        ratio_raw = ratio_raw or "16:9"
+        if ratio_raw not in BUILTIN_VIDEO_SPECS[model]["ratios"]:
+            raise ValueError(f"{model} 不支持画幅 {ratio_raw}")
     ratio = "" if ratio_raw.lower() == "auto" else ratio_raw
     if ratio == "adaptive":
         raise ValueError("xiaoan-sdj 不支持 adaptive 画幅，请选择 16:9、4:3、1:1、3:4、9:16 或 21:9")
@@ -410,7 +467,7 @@ def body(payload: dict) -> dict:
         raise ValueError(f"{model} 当前模式最多支持 {aud_limit} 段参考音频")
 
     if mode in ("edit", "extend") and not videos:
-        raise ValueError("sdj-2.5 视频编辑或延长模式必须至少传入 1 段参考视频")
+        raise ValueError(f"{model} 视频编辑或延长模式必须至少传入 1 段参考视频")
 
     if has_frames:
         frames = payload["frames"]
@@ -488,6 +545,28 @@ def body(payload: dict) -> dict:
         result["output_format"] = fmt
 
     return result
+
+
+def body(payload: dict) -> dict:
+    """Translate validated workspace fields only at the upstream boundary."""
+    out = _validated_inputs(payload)
+    model = out["model"]
+    if model == OMNI:
+        out["seconds"] = out.pop("duration")
+        out["aspect_ratio"] = out.pop("ratio")
+        if "first_frame" in out:
+            out["input_reference"] = out.pop("first_frame")
+    elif model in ("sdj-2.6", "sdj-2.6-flash") and "content" not in out:
+        content = [{"type": "text", "text": out.pop("prompt")}]
+        for field, kind in (("first_frame", "image"), ("last_frame", "image"),
+                            ("reference_images", "image"), ("reference_videos", "video"),
+                            ("reference_audios", "audio")):
+            items = out.pop(field, [])
+            key = kind + "_url"
+            for url in items if isinstance(items, list) else [items]:
+                content.append({"type": key, "role": field.rstrip("s"), key: {"url": url}})
+        out["content"] = content
+    return out
 
 
 def studio_inputs(payload: dict, gallery) -> dict:
@@ -577,11 +656,11 @@ def studio_inputs(payload: dict, gallery) -> dict:
         data.pop("duration", None)
         data.pop("seconds", None)
 
-    for ratio_key in ("ratio", "aspect_ratio"):
+    for ratio_key in (() if model in FIXED_SPECS else ("ratio", "aspect_ratio")):
         if str(data.get(ratio_key) or "").strip().lower() == "auto":
             data[ratio_key] = ""
 
-    validated = body(data)
+    validated = _validated_inputs(data)
     out = {k: validated[k] if k in validated else data[k] for k in PARAMS if k in validated or (k in data and data[k] is not None)}
     if "content" in validated:
         out["content"] = validated["content"]
@@ -625,7 +704,7 @@ def run(base: str, key: str, payload: dict, resume_id: str, timeout: float, inte
     delay = max(5, min(10, interval))
     while True:
         if isinstance(state, dict) and "id" in state and state["id"] != remote:
-            raise RuntimeError(f"xiaoan-sdj {remote}: 查询响应的任务编号不匹配")
+            raise RuntimeError(f"视频任务 {remote}: 查询响应的任务编号不匹配")
         status = state.get("status") if isinstance(state, dict) else None
         if status in ("queued", "in_progress", "completed", "failed"):
             notify(status, remote)
@@ -633,13 +712,13 @@ def run(base: str, key: str, payload: dict, resume_id: str, timeout: float, inte
             return remote, state
         if status == "failed":
             error = state.get("error") or "生成失败"
-            raise RuntimeError(f"xiaoan-sdj {remote}: {error.get('message', error) if isinstance(error, dict) else error}")
+            raise RuntimeError(f"视频任务 {remote}: {error.get('message', error) if isinstance(error, dict) else error}")
         if status not in ("queued", "in_progress"):
-            raise RuntimeError(f"xiaoan-sdj {remote}: 未知状态 {status}")
+            raise RuntimeError(f"视频任务 {remote}: 未知状态 {status}")
         time.sleep(min(delay, max(0, deadline - time.monotonic())))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError(f"xiaoan-sdj {remote}: 查询超时")
+            raise TimeoutError(f"视频任务 {remote}: 查询超时")
         try:
             state = request_json(f"{endpoint}/{remote}", key, None, min(35, remaining))
         except TransientError:

@@ -8,11 +8,11 @@ import {
   DEFAULT_IMAGE_MODEL,
   H3_VIDEO_MODELS,
   IMAGE_MODELS,
-  SDJ_VIDEO_MODELS,
+  JSON_VIDEO_MODELS,
   isDataImageUrl,
   isH3VideoModel,
   isImageModel,
-  isSdjVideoModel,
+  isJsonVideoModel,
   partitionModels,
   seedreamReferences,
   updateDynamicModelCatalog,
@@ -163,13 +163,13 @@ function visibleConnectionModels(record: Pick<StoredConnection, 'models' | 'vide
   const models = baseUrl === DEFAULT_BASE_URL ? [...IMAGE_MODELS] : [...new Set(priorIds.filter(isImageModel))]
   let videos = dedupeVideoModels((record.video_models || []).filter((id) => !isImageModel(id) && keep(id)))
   if (baseUrl === DEFAULT_BASE_URL) {
-    videos = dedupeVideoModels([...videos, 'happywan', ...SDJ_VIDEO_MODELS, ...H3_VIDEO_MODELS])
+    videos = dedupeVideoModels([...videos, 'happywan', ...JSON_VIDEO_MODELS, ...H3_VIDEO_MODELS])
   } else if (priorIds.includes('happywan') && !videos.includes('happywan')) {
     videos.push('happywan')
   }
   return {
     models, video_models: videos,
-    chat_models: (record.chat_models || []).filter((id) => id !== 'happywan' && !isSdjVideoModel(id) && !isH3VideoModel(id) && !isImageModel(id) && keep(id)),
+    chat_models: (record.chat_models || []).filter((id) => id !== 'happywan' && !isJsonVideoModel(id) && !isH3VideoModel(id) && !isImageModel(id) && keep(id)),
     all_models: [...new Set([...(record.all_models || []).filter(keep).map((m) => (isH3VideoModel(m) ? 'MiniMax-H3' : m)), ...models, ...videos])],
     default_model: record.default_model && keep(record.default_model) ? record.default_model : DEFAULT_MODEL,
   }
@@ -1161,7 +1161,7 @@ class BrowserRuntime implements StudioRuntime {
         if (!visibleModels.some((item) => item.id === id)) visibleModels.push(imageCatalogEntry(id))
       }
       if (baseUrl === DEFAULT_BASE_URL) {
-        for (const vidId of ['happywan', ...SDJ_VIDEO_MODELS, ...H3_VIDEO_MODELS]) {
+        for (const vidId of ['happywan', ...JSON_VIDEO_MODELS, ...H3_VIDEO_MODELS]) {
           if (!visibleModels.some((m) => m.id.toLocaleLowerCase() === vidId.toLocaleLowerCase())) {
             const specKey = vidId.toLocaleLowerCase()
             visibleModels.push({
@@ -1290,7 +1290,7 @@ class BrowserRuntime implements StudioRuntime {
       const declaredImages = preset.allowed_models.length && preset.display_url.split(' ')[0]?.replace(/\/(?:v1\/?)?$/, '') === DEFAULT_BASE_URL
         ? IMAGE_MODELS.filter((id) => matchesAllowedModels(id, preset.allowed_models)) : []
       const declaredVideo = preset.display_url.split(' ')[0]?.replace(/\/(?:v1\/?)?$/, '') === DEFAULT_BASE_URL
-        ? ['happywan', ...SDJ_VIDEO_MODELS, ...H3_VIDEO_MODELS].filter((id) => matchesAllowedModels(id, preset.allowed_models))
+        ? ['happywan', ...JSON_VIDEO_MODELS, ...H3_VIDEO_MODELS].filter((id) => matchesAllowedModels(id, preset.allowed_models))
         : []
       const sig = `${preset.id}|${preset.proxy_base}|${preset.allowed_models.join(',')}`
       const cached = persistedMap[sig]
@@ -1552,7 +1552,7 @@ class BrowserRuntime implements StudioRuntime {
     let connection = allCandidates.find((item) => item.id === activeId)
     const lowerTarget = targetModel.trim().toLocaleLowerCase()
     const hasModel = (c: StoredConnection) => {
-      if (c.base_url === DEFAULT_BASE_URL && (isImageModel(lowerTarget) || lowerTarget === 'happywan' || isSdjVideoModel(lowerTarget))) return true
+      if (c.base_url === DEFAULT_BASE_URL && (isImageModel(lowerTarget) || lowerTarget === 'happywan' || isJsonVideoModel(lowerTarget))) return true
       const list = [...(c.all_models || []), ...(c.models || []), ...(c.video_models || []), ...(c.chat_models || [])]
       return list.some((m) => m.toLocaleLowerCase() === lowerTarget)
     }
@@ -1600,7 +1600,7 @@ class BrowserRuntime implements StudioRuntime {
     if (cleanBaseUrl(baseUrl) === DEFAULT_BASE_URL) {
       // The separate Seedream endpoint has a fixed catalog even when /v1/models omits it.
       bundle.image_models = [...IMAGE_MODELS]
-      bundle.video_models = dedupeVideoModels([...bundle.video_models, 'happywan', ...SDJ_VIDEO_MODELS, ...H3_VIDEO_MODELS])
+      bundle.video_models = dedupeVideoModels([...bundle.video_models, 'happywan', ...JSON_VIDEO_MODELS, ...H3_VIDEO_MODELS])
       bundle.all_models = [...new Set([...bundle.all_models, ...IMAGE_MODELS, ...bundle.video_models])]
     } else {
       bundle.video_models = dedupeVideoModels(bundle.video_models)
@@ -3149,7 +3149,7 @@ class BrowserRuntime implements StudioRuntime {
 
   private async createVideoJob(payload: Record<string, any>, model: string) {
     if (isH3VideoModel(model)) model = 'MiniMax-H3'
-    const isSdj = isSdjVideoModel(model)
+    const isSdj = isJsonVideoModel(model)
     const isH3 = isH3VideoModel(model)
     if ((model === 'happywan' || isSdj || isH3) && payload.resume_job_id) {
       const id = String(payload.resume_job_id)
@@ -3499,8 +3499,8 @@ class BrowserRuntime implements StudioRuntime {
       is_preset: Boolean(connection.is_preset),
       protocol: 'openai-video',
       mode: built.effectiveMode,
-      task_mode: (model === 'happywan' || model.toLowerCase().startsWith('seedance') || model.toLowerCase() === 'sdj-2.5') ? taskMode : 'generate',
-      aspect_ratio: isSdj ? (built.body.ratio || '') : ((model === 'happywan' || isH3) ? (built.body.ratio || aspectRatio) : aspectRatio),
+      task_mode: (model === 'happywan' || model.toLowerCase().startsWith('seedance') || isSdj) ? taskMode : 'generate',
+      aspect_ratio: isSdj ? (built.body.ratio || built.body.aspect_ratio || '') : ((model === 'happywan' || isH3) ? (built.body.ratio || aspectRatio) : aspectRatio),
       resolution: built.effectiveRes,
       seconds: isH3 ? Number(built.body.duration) : ((isSdj && built.body.frames) ? Math.max(1, Math.round(built.body.frames / 24)) : seconds),
       ...(!isH3 && h3Style >= 1 && h3Style <= 4 ? { style: h3Style } : {}),
@@ -3605,7 +3605,7 @@ class BrowserRuntime implements StudioRuntime {
     let taskId = String(job.remote_task_id || '')
     try {
       const happy = job.model === 'happywan'
-      const sdj = isSdjVideoModel(job.model)
+      const sdj = isJsonVideoModel(job.model)
       const h3 = isH3VideoModel(job.model)
       const managed = happy || sdj || h3
       const signal = managed ? AbortSignal.timeout(30 * 60 * 1000) : undefined

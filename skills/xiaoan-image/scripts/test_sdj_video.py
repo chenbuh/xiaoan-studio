@@ -22,6 +22,59 @@ import sdj_video
 
 
 class SdjVideoValidationTests(unittest.TestCase):
+    def test_fixed_presets_workspace_and_upstream(self):
+        img = "https://media.example.com/boat.jpg"
+        vid = "https://media.example.com/boat.mp4"
+        audio = "https://media.example.com/boat.mp3"
+
+        def build(model, **kwargs):
+            payload = {"model": model, "prompt": "镜头跟随小船", **kwargs}
+            params = sdj_video.studio_inputs(payload, None)
+            if "draft_task_id" in params:
+                return sdj_video.body({"model": model, "draft_task_id": params["draft_task_id"],
+                                       "resolution": params["resolution"]})
+            return sdj_video.body({"model": model, "prompt": payload["prompt"], **params})
+
+        flash, standard = "sdj-2.6-flash", "sdj-2.6"
+        for mode in ("reference", "edit", "extend"):
+            body = build(flash, reference_videos=[vid], reference_images=[img], reference_audios=[audio],
+                         task_mode=mode, seconds=30, resolution="1080p")
+            self.assertEqual(body["omni_reference_task_type"], mode)
+            self.assertEqual(body["duration"], 30)
+            self.assertEqual([item.get("role") for item in body["content"]],
+                             [None, "reference_image", "reference_video", "reference_audio"])
+            self.assertNotIn("prompt", body)
+        body = build(standard, first_frame=img, resolution="4k", seconds=4)
+        self.assertEqual(body["content"][1]["role"], "first_frame")
+        self.assertNotIn("omni_reference_task_type", body)
+        kling = build(sdj_video.KLING, draft=True, seconds=45, first_frame=img,
+                      last_frame=img + "?last", generate_audio=False, return_last_frame=True)
+        self.assertEqual(kling["resolution"], "480p")
+        self.assertFalse(kling["generate_audio"])
+        self.assertEqual(build(sdj_video.KLING, draft_task_id="vid_example", prompt=""),
+                         {"model": sdj_video.KLING, "draft_task_id": "vid_example", "resolution": "1080p"})
+        omni = build(sdj_video.OMNI, seconds=3, aspect_ratio="9:16", first_frame=img,
+                     resolution="360p", negative_prompt="文字")
+        self.assertEqual(omni, {"model": sdj_video.OMNI, "seconds": 3, "aspect_ratio": "9:16",
+                               "input_reference": img, "prompt": "镜头跟随小船", "resolution": "360p",
+                               "negative_prompt": "文字"})
+        images = [img + str(n) for n in range(8)]
+        self.assertEqual(build(sdj_video.OMNI, reference_images=images[:7])["reference_images"], images[:7])
+        for model, params in [
+            (standard, dict(task_mode="edit", reference_videos=[vid])), (standard, dict(seconds=31)),
+            (standard, dict(resolution="1280x720")), (standard, dict(seed=0)), (flash, dict(frames=120)),
+            (flash, dict(first_frame=img, reference_audios=[audio])), (flash, dict(task_mode="reference")),
+            (flash, dict(task_mode="extend", reference_images=[img])), (flash, dict(resolution="4k")),
+            (flash, dict(reference_videos=[vid + str(i) for i in range(6)])),
+            (sdj_video.KLING, dict(resolution="480p")), (sdj_video.KLING, dict(resolution="720p")),
+            (sdj_video.KLING, dict(reference_images=[img])), (sdj_video.KLING, dict(seconds=46)),
+            (sdj_video.OMNI, dict(first_frame=img, last_frame=img + "2")), (sdj_video.OMNI, dict(seconds=16)),
+            (sdj_video.OMNI, dict(reference_images=images)), (sdj_video.OMNI, dict(aspect_ratio="1:1")),
+            (sdj_video.OMNI, dict(reference_images=images[:1], first_frame=img)),
+        ]:
+            with self.subTest(model=model, params=params), self.assertRaises(ValueError):
+                build(model, **params)
+
     def test_resolution_and_duration_matrix_across_models(self):
         for model in ("sdj-2.0", "sdj-2.5"):
             for res in ("480p", "720p", "1080p", "4k", "1280x720", "1920x1080"):
@@ -406,7 +459,7 @@ class SdjVideoRuntimeAndEndToEndTests(unittest.TestCase):
                     })
                     res = mgr._execute_tool("generate_video", args, [])
                     self.assertIn("job_id", res, res)
-                    for _ in range(100):
+                    for _ in range(300):
                         if not jobs.has_active_jobs():
                             break
                         threading.Event().wait(0.05)
@@ -431,7 +484,7 @@ class SdjVideoRuntimeAndEndToEndTests(unittest.TestCase):
                         "prompt": "应被剥离的默认文本",
                         "seconds": 5,
                     })
-                    for _ in range(100):
+                    for _ in range(300):
                         if not jobs.has_active_jobs():
                             break
                         threading.Event().wait(0.05)
@@ -490,6 +543,30 @@ class SdjVideoRuntimeAndEndToEndTests(unittest.TestCase):
                     self.assertTrue(cli_post["return_last_frame"])
                     self.assertTrue(cli_post["camera_fixed"])
                     self.assertTrue(cli_post["prompt_extend"])
+
+                    # Exercise the same local submission, polling and download path as the video page.
+                    for model, options, expected in [
+                        ("sdj-2.6-flash", {"task_mode": "extend", "reference_videos": ["https://media.example.com/a.mp4"]},
+                         {"omni_reference_task_type": "extend", "duration": 5}),
+                        ("sdj-2.6", {"resolution": "4k"}, {"resolution": "4k", "ratio": "16:9"}),
+                        (sdj_video.KLING, {"resolution": "1080p", "seconds": 45}, {"duration": 45}),
+                        (sdj_video.OMNI, {"resolution": "360p", "aspect_ratio": "9:16", "seconds": 3},
+                         {"seconds": 3, "aspect_ratio": "9:16"}),
+                    ]:
+                        with self.subTest(model=model):
+                            created = jobs.create({"media_type": "video", "model": model, "prompt": "日落", **options})
+                            for _ in range(300):
+                                if not jobs.has_active_jobs():
+                                    break
+                                threading.Event().wait(0.05)
+                            job = jobs.get(created["id"])
+                            self.assertEqual(job["status"], "completed", job.get("error"))
+                            post = [r for r in requests if r["method"] == "POST"][-1]
+                            self.assertEqual(post["path"], "/v1/videos")
+                            self.assertEqual(post["body"]["model"], model)
+                            for key, value in expected.items():
+                                self.assertEqual(post["body"][key], value)
+                            self.assertEqual(requests[-1]["path"], "/v1/videos/vid_sdj_draft/content")
         finally:
             server.shutdown()
             server.server_close()

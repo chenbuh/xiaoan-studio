@@ -82,7 +82,7 @@ class HappyWanTests(unittest.TestCase):
                    "KLONG_PRESET_2_KEY": "y", "KLONG_PRESET_2_MODELS": "seedream-*"}
             with patch.dict(os.environ, env, clear=True):
                 conns = {c["id"]: c for c in settings.snapshot()["connections"]}
-                self.assertEqual(conns["a"]["video_models"], ["seedance2.5", "happywan", "sdj-2.0", "sdj-2.0-fast", "sdj-2.0-mini", "sdj-2.5", "sdj-2.5-flash", "MiniMax-H3"])
+                self.assertEqual(conns["a"]["video_models"], ["seedance2.5", "happywan", "sdj-2.0", "sdj-2.0-fast", "sdj-2.0-mini", "sdj-2.5", "sdj-2.5-flash", "sdj-2.6-flash", "sdj-2.6", "kling-4.5-preview", "gemini-omni-1.2-flash", "MiniMax-H3"])
                 self.assertNotIn("happywan", conns["a"]["chat_models"])
                 self.assertEqual(conns["preset-1"]["video_models"], ["happywan"])
                 self.assertEqual(conns["preset-2"]["video_models"], [])

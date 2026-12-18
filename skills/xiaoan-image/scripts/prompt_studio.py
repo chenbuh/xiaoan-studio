@@ -1744,7 +1744,7 @@ class Settings:
             models = [m for m in image_source if matches_allowed_models(m, patterns)]
             cached_video = [h3_video.MODEL if h3_video.is_h3_model(m) else m for m in self._models(p_cache.get("video_models", []))]
             if p["base_url"] == DEFAULT_BASE_URL:
-                for extra_vid in ("happywan", *sdj_video.MODELS, *h3_video.MODELS):
+                for extra_vid in ("happywan", *sdj_video.JSON_MODELS, *h3_video.MODELS):
                     if extra_vid.lower() not in {x.lower() for x in cached_video}:
                         cached_video.append(extra_vid)
             cached_video = list({x.lower(): x for x in cached_video}.values())
@@ -1870,7 +1870,7 @@ class Settings:
                     conn["models"] = list(IMAGE_MODELS)
                     conn["video_models"] = list({
                         m.lower(): (h3_video.MODEL if h3_video.is_h3_model(m) else m)
-                        for m in [*conn["video_models"], "happywan", *sdj_video.MODELS, *h3_video.MODELS]
+                        for m in [*conn["video_models"], "happywan", *sdj_video.JSON_MODELS, *h3_video.MODELS]
                     }.values())
                 else:
                     conn["models"] = [m for m in conn["models"] if m in IMAGE_MODELS]
@@ -1883,7 +1883,7 @@ class Settings:
                 def visible(m):
                     return m in IMAGE_MODELS or (fallback_model_kind(m) and (m not in previous_images or m in non_image))
                 conn["all_models"] = list(dict.fromkeys([m for m in conn["all_models"] if visible(m)] + conn["models"] + conn["video_models"]))
-                conn["chat_models"] = [m for m in conn["chat_models"] if m not in ("happywan", *sdj_video.MODELS) and not h3_video.is_h3_model(m) and m not in IMAGE_MODELS and fallback_model_kind(m)]
+                conn["chat_models"] = [m for m in conn["chat_models"] if m not in ("happywan", *sdj_video.JSON_MODELS) and not h3_video.is_h3_model(m) and m not in IMAGE_MODELS and fallback_model_kind(m)]
                 if not visible(conn["default_model"]):
                     conn["default_model"] = DEFAULT_MODEL
             active_id = self._active_connection_id()
@@ -2226,7 +2226,7 @@ class Settings:
         if base_url == DEFAULT_BASE_URL:
             video_models = list({
                 m.lower(): (h3_video.MODEL if h3_video.is_h3_model(m) else m)
-                for m in [*video_models, "happywan", *sdj_video.MODELS, *h3_video.MODELS]
+                for m in [*video_models, "happywan", *sdj_video.JSON_MODELS, *h3_video.MODELS]
             }.values())
             image_models = [m for m in IMAGE_MODELS if matches_allowed_models(m, allowed)]
             all_models = list(dict.fromkeys([m for m in all_models if m not in IMAGE_MODELS] + image_models + video_models))
@@ -3277,7 +3277,7 @@ class Gallery:
             "provider_options": data.get("provider_options") or {},
             "reference_count": len(data.get("reference_images") or refs),
             **({k: data[k] for k in (*happywan.PARAMS, "usage", "remote_status", "project_id") if k in data} if data.get("model") == "happywan" else {}),
-            **({k: data[k] for k in (*sdj_video.PARAMS, "usage", "remote_status", "project_id", "video_url", "jm_video_url", "last_frame_url", "draft", "upgrade_expires_at") if k in data} if sdj_video.is_sdj_model(data.get("model")) else {}),
+            **({k: data[k] for k in (*sdj_video.PARAMS, "usage", "remote_status", "project_id", "video_url", "jm_video_url", "last_frame_url", "draft", "upgrade_expires_at") if k in data} if sdj_video.is_json_model(data.get("model")) else {}),
             **({k: data[k] for k in (*h3_video.PARAMS, "usage", "remote_status", "warning", "project_id") if k in data} if h3_video.is_h3_model(data.get("model")) else {}),
             "resolution": clean(data.get("resolution")),
             "seconds": int(data.get("seconds") or 0),
@@ -3917,7 +3917,7 @@ class Jobs:
         )
         is_sdj_upgrade = (
             media_type == "video"
-            and model.lower() == "sdj-2.5"
+            and model.lower() in ("sdj-2.5", sdj_video.KLING)
             and bool(clean(payload.get("draft_task_id")))
         )
         is_h3_video = media_type == "video" and h3_video.is_h3_model(model)
@@ -3926,7 +3926,7 @@ class Jobs:
         if media_type == "image" and model not in IMAGE_MODELS:
             raise ValueError(f"不支持的生图模型：{model}")
         connection = self.settings.resolve(payload.get("connection_id"), target_model=model)
-        if (model == "happywan" or sdj_video.is_sdj_model(model) or is_h3_video) and payload.get("resume_job_id") and connection["id"] != payload.get("connection_id"):
+        if (model == "happywan" or sdj_video.is_json_model(model) or is_h3_video) and payload.get("resume_job_id") and connection["id"] != payload.get("connection_id"):
             raise ValueError("请使用提交该任务的原连接续取")
 
         if media_type == "video":
@@ -3960,7 +3960,7 @@ class Jobs:
         request_headers: dict[str, str] | None,
     ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         is_happywan = model == "happywan"
-        is_sdj = sdj_video.is_sdj_model(model)
+        is_sdj = sdj_video.is_json_model(model)
         is_h3 = h3_video.is_h3_model(model)
         runner = happywan if is_happywan else (sdj_video if is_sdj else h3_video)
         probe_base = {**payload, "model": h3_video.MODEL if is_h3 else model, "prompt": prompt}
@@ -4059,7 +4059,7 @@ class Jobs:
     ) -> dict[str, Any]:
         spec = video_model_spec(model)
         is_happywan = model == "happywan"
-        is_sdj = sdj_video.is_sdj_model(model)
+        is_sdj = sdj_video.is_json_model(model)
         is_h3 = h3_video.is_h3_model(model)
         is_managed = is_happywan or is_sdj or is_h3
         job_id = payload.get("resume_job_id") if is_managed else None
@@ -4509,7 +4509,7 @@ class Jobs:
                                 warn_obj = {"code": "", "message": raw_warn}
                             job["warning"] = warn_obj
                             self.gallery.record_job(job, payload, job["result"])
-                        if (job["model"] == "happywan" or sdj_video.is_sdj_model(job["model"]) or h3_video.is_h3_model(job["model"])) and task_match:
+                        if (job["model"] == "happywan" or sdj_video.is_json_model(job["model"]) or h3_video.is_h3_model(job["model"])) and task_match:
                             remote_status = stripped.partition("]")[0].lstrip("[")
                             if remote_status in ("queued", "in_progress", "unknown", "completed", "failed"):
                                 job["remote_status"] = remote_status
@@ -4620,14 +4620,14 @@ class Jobs:
             error=error[:1000] if keep_error else "",
         )
         model = job["model"]
-        managed = model == "happywan" or sdj_video.is_sdj_model(model) or h3_video.is_h3_model(model)
+        managed = model == "happywan" or sdj_video.is_json_model(model) or h3_video.is_h3_model(model)
         if managed and "usage" in result:
             finished["usage"] = result["usage"]
         if managed and result.get("remote_status"):
             finished["remote_status"] = result["remote_status"]
         if h3_video.is_h3_model(model) and "warning" in result:
             finished["warning"] = result["warning"]
-        if sdj_video.is_sdj_model(model):
+        if sdj_video.is_json_model(model):
             for meta_key in ("video_url", "jm_video_url", "last_frame_url", "draft", "upgrade_expires_at"):
                 if meta_key in result:
                     finished[meta_key] = result[meta_key]
@@ -5276,7 +5276,7 @@ class Jobs:
             "thumbnail_url": thumbnail_url,
             "video_url": video_url,
             **({k: job[k] for k in ("remote_status", "remote_task_id", "usage") if k in job} if job.get("model") == "happywan" else {}),
-            **({k: job[k] for k in ("remote_status", "remote_task_id", "usage", "jm_video_url", "last_frame_url", "draft", "upgrade_expires_at") if k in job} if sdj_video.is_sdj_model(job.get("model")) else {}),
+            **({k: job[k] for k in ("remote_status", "remote_task_id", "usage", "jm_video_url", "last_frame_url", "draft", "upgrade_expires_at") if k in job} if sdj_video.is_json_model(job.get("model")) else {}),
             **({k: job[k] for k in ("remote_status", "remote_task_id", "usage", "warning") if k in job} if h3_video.is_h3_model(job.get("model")) else {}),
             "error": error_text[:240],
         }

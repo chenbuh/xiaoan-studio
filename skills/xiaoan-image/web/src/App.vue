@@ -1852,7 +1852,7 @@
                   <button type="button" class="ka-link" style="font-size: 11.5px" @click="switchView('prompts')">提示词模板 ↗</button>
                 </div>
               </div>
-              <textarea v-if="isHappyWan || isSdjVideo || isH3Video" v-model="videoForm.prompt" class="ka-input" rows="4" :aria-label="isH3Video ? 'MiniMax-H3 视频提示词' : (isSdjVideo ? 'SDJ 视频提示词' : 'HappyWan 提示词')"
+              <textarea v-if="isHappyWan || isSdjVideo || isH3Video" v-model="videoForm.prompt" class="ka-input" rows="4" :aria-label="isH3Video ? 'MiniMax-H3 视频提示词' : (isSdjVideo ? currentVideoSpec.label + ' 视频提示词' : 'HappyWan 提示词')"
                 :placeholder="isH3Video ? '描述画面主体、动作与运镜（纯文生必填，最多 7000 字符；传入首尾帧或参考素材时可选）' : '描述场景、动作和镜头，可用 @图1、@视频1、@音频1 引用素材'"
                 @keydown.ctrl.enter.prevent="canSubmitVideo && !isVideoSubmitLocked && createVideoJob()" />
               <PromptMentionPopover v-else
@@ -2472,10 +2472,10 @@
                   {{ videoJob ? deriveSmartJobTitle(videoJob.prompt, videoJob.name, 'video') : '视频放映舞台' }}
                 </strong>
                 <span v-if="videoJob" class="ka-pill">{{ videoJob.model }}</span>
-                <span class="ka-pill">{{ videoJob ? `${videoJob.resolution || videoForm.resolution} / ${(videoJob.aspect_ratio || (isSdjVideoModel(videoJob.model) ? '服务端默认' : videoForm.aspect_ratio))} / ${videoJob.seconds || videoForm.seconds}s` : `${isSdjVideo ? effectiveSdjResolution : videoForm.resolution} / ${videoForm.aspect_ratio === 'auto' ? '服务端默认' : videoForm.aspect_ratio} / ${videoForm.seconds}s` }}</span>
+                <span class="ka-pill">{{ videoJob ? `${videoJob.resolution || videoForm.resolution} / ${(videoJob.aspect_ratio || (isJsonVideoModel(videoJob.model) ? '服务端默认' : videoForm.aspect_ratio))} / ${videoJob.seconds || videoForm.seconds}s` : `${isSdjVideo ? effectiveSdjResolution : videoForm.resolution} / ${videoForm.aspect_ratio === 'auto' ? '服务端默认' : videoForm.aspect_ratio} / ${videoForm.seconds}s` }}</span>
                 <span v-if="videoJob?.status === 'completed'" class="ka-pill ok">已完成</span>
                 <span v-if="videoJob?.draft || videoJob?.result?.draft" class="ka-pill">480p 样片</span>
-                <span v-if="(videoJob?.model === 'happywan' || isSdjVideoModel(videoJob?.model) || isH3VideoModel(videoJob?.model)) && videoJob?.result?.usage?.billing_seconds != null" class="ka-pill">计费 {{ videoJob.result.usage.billing_seconds }} 秒</span>
+                <span v-if="(videoJob?.model === 'happywan' || isJsonVideoModel(videoJob?.model) || isH3VideoModel(videoJob?.model)) && videoJob?.result?.usage?.billing_seconds != null" class="ka-pill">计费 {{ videoJob.result.usage.billing_seconds }} 秒</span>
               </div>
 
               <div style="display: flex; align-items: center; gap: 8px">
@@ -2496,7 +2496,7 @@
                   v-if="canUpgradeSdjDraft"
                   type="button"
                   class="ka-btn sm"
-                  title="将该 480p 样片升级为 1080p / 4k 正片"
+                  title="将该 480p 样片升级为正片"
                   @click="upgradeSdjDraftJob()"
                 >
                   升级正片
@@ -3638,7 +3638,10 @@ import {
   isGptImage26Model,
   isH3VideoModel,
   isImageModel,
-  isSdjVideoModel,
+  isJsonVideoModel,
+  supportsVideoDraft,
+  usesFixedVideoSpecs,
+  KLING_PREVIEW,
   imageModelProtocol,
   openAiOutputFormatOptions,
   openAiQualityOptions,
@@ -4271,9 +4274,9 @@ const happyWanError = computed(() => {
   catch (error: any) { return String(error.message) }
 })
 const sdjDraft = ref(sdjVideoInputs())
-const isSdjVideo = computed(() => isSdjVideoModel(videoForm.model))
+const isSdjVideo = computed(() => isJsonVideoModel(videoForm.model))
 const isSdjDraftUpgrade = computed(() => (
-  String(videoForm.model || '').toLowerCase() === 'sdj-2.5'
+  supportsVideoDraft(videoForm.model)
   && Boolean(sdjDraft.value.draft_task_id.trim())
 ))
 const sdjHasFrames = computed(() => Boolean(
@@ -4338,7 +4341,7 @@ const videoRatios = computed(() => {
   if (isHappyWan.value && (happyWanDraft.value.reference_videos.trim() || happyWanDraft.value.local_videos.length > 0)) {
     return [...currentVideoSpec.value.ratios, 'adaptive']
   }
-  if (isSdjVideo.value && !sdjHasFrames.value) {
+  if (isSdjVideo.value && !usesFixedVideoSpecs(videoForm.model) && !sdjHasFrames.value) {
     return ['auto', ...currentVideoSpec.value.ratios]
   }
   return currentVideoSpec.value.ratios
@@ -4350,10 +4353,15 @@ watch(sdjHasFrames, (hasFrames) => {
   if (isSdjVideo.value && hasFrames && videoForm.aspect_ratio === 'auto') videoForm.aspect_ratio = '16:9'
 })
 watch(() => sdjDraft.value.draft, (enabled) => {
-  if (isSdjVideo.value && enabled && !isSdjDraftUpgrade.value) videoForm.resolution = '480p'
+  if (!supportsVideoDraft(videoForm.model) || isSdjDraftUpgrade.value) return
+  if (enabled) videoForm.resolution = '480p'
+  else if (videoForm.model === KLING_PREVIEW) videoForm.resolution = '1080p'
 })
 watch(isSdjDraftUpgrade, (upgrading) => {
-  if (upgrading && !['1080p', '4k'].includes(videoForm.resolution)) {
+  if (upgrading && videoForm.model === KLING_PREVIEW) {
+    sdjDraft.value.draft = false
+    videoForm.resolution = '1080p'
+  } else if (upgrading && !['1080p', '4k'].includes(videoForm.resolution)) {
     videoForm.resolution = '1080p'
   }
 })
@@ -4918,7 +4926,7 @@ const canSubmitVideo = computed(() => {
 
 const sdjDirectVideoUrl = computed(() => {
   const j = videoJob.value
-  if (!j || !isSdjVideoModel(j.model)) return ''
+  if (!j || !isJsonVideoModel(j.model)) return ''
   const raw = String(
     j.video_url
     || j.result?.video_url
@@ -4935,7 +4943,7 @@ const sdjDirectVideoUrl = computed(() => {
 
 const sdjLastFrameUrl = computed(() => {
   const j = videoJob.value
-  if (!j || !isSdjVideoModel(j.model)) return ''
+  if (!j || !isJsonVideoModel(j.model)) return ''
   const raw = String(
     j.last_frame_url
     || j.result?.last_frame_url
@@ -4947,7 +4955,7 @@ const sdjLastFrameUrl = computed(() => {
 
 const canUpgradeSdjDraft = computed(() => {
   const j = videoJob.value
-  if (!j || String(j.model || '').toLowerCase() !== 'sdj-2.5' || j.status !== 'completed') return false
+  if (!j || !supportsVideoDraft(j.model) || j.status !== 'completed') return false
   return Boolean((j.draft || j.result?.draft) && j.remote_task_id)
 })
 
@@ -4963,6 +4971,10 @@ const videoResolutionCapHint = computed(() => {
 })
 
 const videoResolutionTabOptions = computed<TabOption<string>[]>(() => {
+  if (videoForm.model === KLING_PREVIEW) {
+    const res = sdjDraft.value.draft && !isSdjDraftUpgrade.value ? '480p' : '1080p'
+    return [{ value: res, label: res }]
+  }
   if (isSdjDraftUpgrade.value) {
     return ['1080p', '4k'].map((res) => ({ value: res, label: res }))
   }
@@ -6129,7 +6141,12 @@ function onPickScopedVideoModel(raw: string | number) {
   if (model === 'happywan' && videoForm.model !== model) {
     Object.assign(videoForm, { seconds: 5, resolution: '720p', aspect_ratio: '16:9', task_mode: 'generate' })
   }
-  if (String(model || '').toLowerCase() !== 'sdj-2.5') {
+  if (model !== videoForm.model && (usesFixedVideoSpecs(model) || usesFixedVideoSpecs(videoForm.model))) {
+    sdjDraft.value = sdjVideoInputs()
+    if (usesFixedVideoSpecs(model)) {
+      Object.assign(videoForm, { seconds: 5, resolution: model === KLING_PREVIEW ? '1080p' : '720p', aspect_ratio: '16:9', task_mode: 'generate' })
+    }
+  } else if (!supportsVideoDraft(model)) {
     sdjDraft.value.draft = false
     sdjDraft.value.draft_task_id = ''
   }
@@ -7766,6 +7783,8 @@ function onSwitchVideoTaskMode(nextMode: string) {
     if (nextMode !== 'generate') {
       sdjDraft.value.first_frame = ''
       sdjDraft.value.last_frame = ''
+      sdjDraft.value.local_first_frame = null
+      sdjDraft.value.local_last_frame = null
     }
     return
   }
@@ -8250,7 +8269,7 @@ function restoreVideoParameters(source: Record<string, any>) {
   }
   if (source.aspect_ratio) {
     videoForm.aspect_ratio = source.aspect_ratio
-  } else if (isSdjVideo.value && !sdjHasFrames.value) {
+  } else if (isSdjVideo.value && !usesFixedVideoSpecs(videoForm.model) && !sdjHasFrames.value) {
     videoForm.aspect_ratio = 'auto'
   }
   if (source.resolution) {
@@ -8263,12 +8282,13 @@ function restoreVideoParameters(source: Record<string, any>) {
 function upgradeSdjDraftJob() {
   const j = videoJob.value
   if (!j?.remote_task_id) return
-  videoForm.model = 'sdj-2.5'
+  videoForm.model = j.model
+  videoForm.task_mode = 'generate'
   if (j.connection_id) videoForm.connection_id = String(j.connection_id)
   sdjDraft.value = sdjVideoInputs({ draft_task_id: j.remote_task_id })
   videoForm.resolution = '1080p'
   mobileStudioPane.value = 'controls'
-  showToast('info', `已填入样片任务 ${j.remote_task_id}，选择 1080p 或 4k 点击「升级为正片」`)
+  showToast('info', `已填入样片任务 ${j.remote_task_id}，确认清晰度后点击「升级为正片」`)
 }
 
 async function reuseVideoAssetPrompt(vid: Record<string, any>) {
@@ -8382,7 +8402,7 @@ async function submitVideo(params: Record<string, any>) {
 
 async function retryStageVideo() {
   const saved = videoJob.value
-  if (saved && (saved.model === 'happywan' || isSdjVideoModel(saved.model) || isH3VideoModel(saved.model))) {
+  if (saved && (saved.model === 'happywan' || isJsonVideoModel(saved.model) || isH3VideoModel(saved.model))) {
     restoreVideoParameters(saved)
     if (saved.remote_task_id && saved.remote_status !== 'failed') {
       try {
@@ -8740,7 +8760,7 @@ async function sendAssetToVideo(asset: Record<string, any>) {
   } else if (isSdjVideo.value) {
     const url = String(asset.remote_url || '')
     if (!/^https?:\/\//i.test(url)) {
-      showToast('warning', 'xiaoan-sdj 仅支持公网 HTTP(S) 图片直链作为首帧')
+      showToast('warning', '当前模型请使用公网 HTTP(S) 图片直链作为首帧')
       return
     }
     sdjDraft.value = sdjVideoInputs({ first_frame: url })

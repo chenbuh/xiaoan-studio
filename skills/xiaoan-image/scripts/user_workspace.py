@@ -118,7 +118,7 @@ class EncryptedUserSettings:
             if m in IMAGE_MODELS:
                 if m not in clean_image:
                     clean_image.append(m)
-            elif h3_video.is_h3_model(m) or sdj_video.is_sdj_model(m) or m.lower() == "happywan" or kind == "video":
+            elif h3_video.is_h3_model(m) or sdj_video.is_json_model(m) or m.lower() == "happywan" or kind == "video":
                 canon = h3_video.MODEL if h3_video.is_h3_model(m) else m
                 if canon not in video_models:
                     video_models.append(canon)
@@ -129,7 +129,7 @@ class EncryptedUserSettings:
             clean_image = list(IMAGE_MODELS)
             video_models = list({
                 m.lower(): (h3_video.MODEL if h3_video.is_h3_model(m) else m)
-                for m in [*video_models, "happywan", *sdj_video.MODELS, *h3_video.MODELS]
+                for m in [*video_models, "happywan", *sdj_video.JSON_MODELS, *h3_video.MODELS]
             }.values())
         else:
             clean_image = [m for m in clean_image if m in IMAGE_MODELS]
@@ -137,7 +137,7 @@ class EncryptedUserSettings:
         all_models = list(dict.fromkeys([*all_models, *clean_image, *video_models]))
         chat_models = [
             m for m in chat_models
-            if m not in ("happywan", *sdj_video.MODELS)
+            if m not in ("happywan", *sdj_video.JSON_MODELS)
             and not h3_video.is_h3_model(m)
             and m not in IMAGE_MODELS
             and self._fallback_model_kind(m)
@@ -442,7 +442,7 @@ class EncryptedUserSettings:
 
         video_models = list({
             m.lower(): (h3_video.MODEL if h3_video.is_h3_model(m) else m)
-            for m in [*video_models, "happywan", *sdj_video.MODELS, *h3_video.MODELS]
+            for m in [*video_models, "happywan", *sdj_video.JSON_MODELS, *h3_video.MODELS]
         }.values())
         image_models = list(IMAGE_MODELS)
         merged_for_storage = list(dict.fromkeys([*all_models, *image_models, *video_models, *chat_models]))

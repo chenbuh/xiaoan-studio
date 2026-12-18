@@ -1,4 +1,5 @@
 <script lang="ts">
+import { GEMINI_OMNI, KLING_PREVIEW, supportsVideoDraft, usesFixedVideoSpecs } from '../imageModels'
 import {
   createVideoLocalFile,
   formatVideoMediaSize,
@@ -47,8 +48,8 @@ export function sdjVideoInputs(source: Record<string, any> = {}) {
 }
 
 export function sdjVideoParameters(fields: SdjVideoInputs, model: string) {
-  const is25 = String(model || '').toLowerCase() === 'sdj-2.5'
-  if (is25 && fields.draft_task_id.trim()) {
+  const canDraft = supportsVideoDraft(model)
+  if (canDraft && fields.draft_task_id.trim()) {
     return {
       draft_task_id: fields.draft_task_id.trim(),
     }
@@ -72,7 +73,7 @@ export function sdjVideoParameters(fields: SdjVideoInputs, model: string) {
     ...(fields.watermark ? { watermark: fields.watermark === 'true' } : {}),
     ...(fields.camera_fixed ? { camera_fixed: fields.camera_fixed === 'true' } : {}),
     ...(fields.prompt_extend ? { prompt_extend: fields.prompt_extend === 'true' } : {}),
-    ...(is25 && fields.draft ? { draft: true } : {}),
+    ...(canDraft && fields.draft ? { draft: true } : {}),
   }
 }
 
@@ -81,8 +82,8 @@ export async function encodeSdjVideoParameters(
   model: string,
   encodeFile: (file: File) => Promise<string>,
 ) {
-  const is25 = String(model || '').toLowerCase() === 'sdj-2.5'
-  if (is25 && fields.draft_task_id.trim()) {
+  const canDraft = supportsVideoDraft(model)
+  if (canDraft && fields.draft_task_id.trim()) {
     return {
       draft_task_id: fields.draft_task_id.trim(),
     }
@@ -115,7 +116,7 @@ export async function encodeSdjVideoParameters(
     ...(fields.watermark ? { watermark: fields.watermark === 'true' } : {}),
     ...(fields.camera_fixed ? { camera_fixed: fields.camera_fixed === 'true' } : {}),
     ...(fields.prompt_extend ? { prompt_extend: fields.prompt_extend === 'true' } : {}),
-    ...(is25 && fields.draft ? { draft: true } : {}),
+    ...(canDraft && fields.draft ? { draft: true } : {}),
   }
 }
 </script>
@@ -137,16 +138,22 @@ const vidFileInputEl = ref<HTMLInputElement | null>(null)
 const audFileInputEl = ref<HTMLInputElement | null>(null)
 
 const lowerModel = computed(() => String(props.model || '').toLowerCase())
-const isSdj25 = computed(() => lowerModel.value === 'sdj-2.5')
-const isUpgrade = computed(() => isSdj25.value && Boolean(fields.value.draft_task_id.trim()))
-const isEditOrExtend = computed(() => isSdj25.value && (props.taskMode === 'edit' || props.taskMode === 'extend'))
+const canDraft = computed(() => supportsVideoDraft(lowerModel.value))
+const kling = computed(() => lowerModel.value === KLING_PREVIEW)
+const omni = computed(() => lowerModel.value === GEMINI_OMNI)
+const advanced = computed(() => !usesFixedVideoSpecs(lowerModel.value))
+function checkImageSize(file: File) {
+  if (omni.value && file.size > 30 * 1024 * 1024) throw new Error('Gemini Omni 单张图片不能超过 30 MB')
+}
+const isUpgrade = computed(() => canDraft.value && Boolean(fields.value.draft_task_id.trim()))
+const isEditOrExtend = computed(() => (props.taskMode === 'edit' || props.taskMode === 'extend'))
 
 type InputMode = 'text' | 'frames' | 'refs'
-const inputModeOptions = [
+const inputModeOptions = computed(() => [
   { value: 'text', label: '纯文生' },
-  { value: 'frames', label: '首尾帧' },
-  { value: 'refs', label: '多模态参考' },
-]
+  { value: 'frames', label: omni.value ? '首帧' : '首尾帧' },
+  ...(!kling.value ? [{ value: 'refs', label: omni.value ? '参考图' : '多模态参考' }] : []),
+])
 
 const hasFrames = computed(() => Boolean(
   fields.value.first_frame.trim()
@@ -233,6 +240,7 @@ function onPickFrameFile(slot: 'first' | 'last', event: Event) {
   if (!file) return
   localError.value = ''
   try {
+    checkImageSize(file)
     const entry = createVideoLocalFile(file, 'image')
     if (slot === 'first') {
       fields.value.local_first_frame = entry
@@ -263,6 +271,7 @@ function onPickRefFiles(category: VideoMediaCategory, event: Event) {
   const nextList = [...fields.value[localKey]]
   try {
     for (const file of chosen) {
+      if (category === 'image') checkImageSize(file)
       if (existingUrls + nextList.length >= limit) break
       nextList.push(createVideoLocalFile(file, category))
     }
@@ -312,22 +321,23 @@ const media = computed(() => {
       hint: lowerModel.value === 'sdj-2.5-flash' ? '无视频最多 10 音频，含视频限 5 音频' : '链接或本地上传',
     },
   ]
+  if (omni.value) return [list[0]!]
   return isEditOrExtend.value ? [list[1]!, list[0]!, list[2]!] : list
 })
 
-const flags = [
+const flags = computed(() => [
   { key: 'generate_audio' as const, label: '同步音频' },
   { key: 'return_last_frame' as const, label: '返回尾帧' },
   { key: 'watermark' as const, label: '视频水印' },
   { key: 'camera_fixed' as const, label: '固定镜头' },
   { key: 'prompt_extend' as const, label: '提示词扩展' },
-]
+].slice(0, advanced.value ? 5 : kling.value ? 3 : 0))
 </script>
 
 <template>
-  <div v-if="isSdj25" class="ka-field" style="padding: 10px 12px; border-radius: 12px; background: var(--st-inset); border: 1px solid var(--st-border); gap: 8px">
+  <div v-if="canDraft" class="ka-field" style="padding: 10px 12px; border-radius: 12px; background: var(--st-inset); border: 1px solid var(--st-border); gap: 8px">
     <div class="ka-label">
-      <span>样片与升级正片 (sdj-2.5)</span>
+      <span>样片与升级正片</span>
       <label style="display: inline-flex; align-items: center; gap: 5px; font-weight: 500; cursor: pointer">
         <input type="checkbox" v-model="fields.draft" :disabled="isUpgrade" />
         <span>480p 样片模式</span>
@@ -336,32 +346,35 @@ const flags = [
     <input
       v-model="fields.draft_task_id"
       class="ka-input"
-      placeholder="或填入已完成样片任务 ID（选 1080p / 4k 升级正片）"
+      :placeholder="kling ? '填入已完成的样片 ID，升级为 1080p' : '填入样片 ID，升级为 1080p / 4k'"
     />
-    <small v-if="isUpgrade" style="color: var(--st-text-3)">
+    <small v-if="kling">样片完成后 7 天内可用原账号和密钥转正一次。样片和正片分别计费。</small>
+    <small v-else-if="isUpgrade" style="color: var(--st-text-3)">
       当前处于样片升级模式：仅需选择 1080p 或 4k 分辨率，其余参数自动继承原样片（7 天内有效）。
     </small>
   </div>
 
   <template v-if="!isUpgrade">
     <div v-if="props.taskMode === 'generate'" class="ka-field">
-      <span class="ka-label">{{ isSdj25 ? '素材模式' : '创作模式' }}</span>
+      <span class="ka-label">{{ videoModelSpec(model).modes.length > 1 ? '素材模式' : '创作模式' }}</span>
       <SegmentedTabs
         :model-value="inputMode"
         :options="inputModeOptions"
         variant="capsule"
         size="sm"
         block
-        aria-label="SDJ 创作模式"
+        aria-label="视频素材模式"
         @update:model-value="switchInputMode"
       />
     </div>
 
+    <small v-if="omni">自动生成同步音轨。可使用 1 张首帧或最多 7 张参考图，每张不超过 30 MB。</small>
+    <small v-if="lowerModel === 'sdj-2.6-flash' && props.taskMode === 'extend'">时长只填写新增秒数，成片仅包含新增片段。</small>
     <div v-if="showFramesSection" class="ka-field">
-      <span class="ka-label">首尾帧（链接或本地上传）</span>
-      <small>首尾帧须选固定画幅，且不能与下方参考图片混用。</small>
+      <span class="ka-label">{{ omni ? '首帧' : '首尾帧' }}（链接或本地上传）</span>
+      <small v-if="!omni">尾帧需要搭配首帧使用。</small>
       <input ref="firstFrameInputEl" type="file" :accept="VIDEO_MEDIA_ACCEPT.image" style="display: none" @change="onPickFrameFile('first', $event)" />
-      <input ref="lastFrameInputEl" type="file" :accept="VIDEO_MEDIA_ACCEPT.image" style="display: none" @change="onPickFrameFile('last', $event)" />
+      <input v-if="!omni" ref="lastFrameInputEl" type="file" :accept="VIDEO_MEDIA_ACCEPT.image" style="display: none" @change="onPickFrameFile('last', $event)" />
       <div v-if="fields.local_first_frame" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: 7px; background: var(--st-bg); font-size: 11.5px">
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">首帧 · 本地：{{ fields.local_first_frame.name }} ({{ formatVideoMediaSize(fields.local_first_frame.size) }})</span>
         <button type="button" class="ka-link" aria-label="清除本地首帧" @click="fields.local_first_frame = null">
@@ -372,6 +385,7 @@ const flags = [
         <input v-model="fields.first_frame" aria-label="首帧图地址" class="ka-input" placeholder="首帧图 https://... URL（可选）" />
         <button type="button" class="ka-btn sm" style="flex-shrink: 0" @click="firstFrameInputEl?.click()">本地上传</button>
       </div>
+      <template v-if="!omni">
       <div v-if="fields.local_last_frame" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 5px 8px; border-radius: 7px; background: var(--st-bg); font-size: 11.5px">
         <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap">尾帧 · 本地：{{ fields.local_last_frame.name }} ({{ formatVideoMediaSize(fields.local_last_frame.size) }})</span>
         <button type="button" class="ka-link" aria-label="清除本地尾帧" @click="fields.local_last_frame = null">
@@ -382,6 +396,7 @@ const flags = [
         <input v-model="fields.last_frame" aria-label="尾帧图地址" class="ka-input" placeholder="尾帧图 https://... URL（需配首帧）" />
         <button type="button" class="ka-btn sm" style="flex-shrink: 0" @click="lastFrameInputEl?.click()">本地上传</button>
       </div>
+      </template>
     </div>
 
     <template v-if="showRefsSection">
@@ -419,7 +434,7 @@ const flags = [
     </template>
     <small v-if="localError" role="alert" style="color: var(--st-danger)">{{ localError }}</small>
 
-    <div class="ka-field-row" style="flex-wrap: wrap; gap: 8px">
+    <div v-if="flags.length" class="ka-field-row" style="flex-wrap: wrap; gap: 8px">
       <label v-for="option in flags" :key="option.key" class="ka-field" style="flex: 1 1 30%; min-width: 96px">
         <span class="ka-label">{{ option.label }}</span>
         <select class="ka-input" v-model="fields[option.key]">
@@ -430,7 +445,7 @@ const flags = [
       </label>
     </div>
 
-    <div class="ka-field">
+    <div v-if="advanced || omni" class="ka-field">
       <label class="ka-label">
         <span>反向提示词</span>
         <small>可选，最多 2000 字符</small>
@@ -438,7 +453,7 @@ const flags = [
       <input v-model="fields.negative_prompt" class="ka-input" placeholder="例如：模糊、低清晰度、文字水印" />
     </div>
 
-    <div class="ka-field-row" style="gap: 8px">
+    <div v-if="advanced" class="ka-field-row" style="gap: 8px">
       <label class="ka-field" style="flex: 1">
         <span class="ka-label">随机种子 Seed</span>
         <input v-model="fields.seed" class="ka-input" type="text" inputmode="numeric" placeholder="可选整数" />
@@ -453,7 +468,7 @@ const flags = [
       </label>
     </div>
 
-    <details class="ka-field" style="padding: 8px 10px; border-radius: 10px; background: var(--st-inset); border: 1px solid var(--st-border)">
+    <details v-if="advanced" class="ka-field" style="padding: 8px 10px; border-radius: 10px; background: var(--st-inset); border: 1px solid var(--st-border)">
       <summary class="ka-label" style="cursor: pointer; margin: 0">高级控制参数（像素分辨率 / 档位 / 超时 / 优先级 / 格式）</summary>
       <div style="display: grid; gap: 8px; margin-top: 8px">
         <label class="ka-field">

@@ -60,7 +60,25 @@ const GPT_MODELS = ['gpt-image-2', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburs
 const GEMINI_MODELS = ['gemini-3.1-flash-lite-image', 'gemini-nano-banana-2.1', 'gemini-3-pro-image-preview', 'gemini-nano-banana-3'] as const
 export const IMAGE_MODELS = [...SEEDREAM_MODELS, ...GPT_MODELS.map((id) => `[官渠]${id}` as const), ...GPT_MODELS, ...GEMINI_MODELS] as const
 export const DEFAULT_IMAGE_MODEL = 'seedream-5.5'
-export const SDJ_VIDEO_MODELS = ['sdj-2.0', 'sdj-2.0-fast', 'sdj-2.0-mini', 'sdj-2.5', 'sdj-2.5-flash'] as const
+export const SDJ_VIDEO_MODELS = ['sdj-2.0', 'sdj-2.0-fast', 'sdj-2.0-mini', 'sdj-2.5', 'sdj-2.5-flash', 'sdj-2.6-flash', 'sdj-2.6'] as const
+export const KLING_PREVIEW = 'kling-4.5-preview'
+export const GEMINI_OMNI = 'gemini-omni-1.2-flash'
+export const JSON_VIDEO_MODELS = [...SDJ_VIDEO_MODELS, KLING_PREVIEW, GEMINI_OMNI] as const
+
+export function isJsonVideoModel(value: unknown): boolean {
+  const id = String(value || '').trim().toLowerCase()
+  return JSON_VIDEO_MODELS.some((m) => m === id)
+}
+
+export function supportsVideoDraft(value: unknown): boolean {
+  const id = String(value || '').trim().toLowerCase()
+  return id === 'sdj-2.5' || id === KLING_PREVIEW
+}
+
+export function usesFixedVideoSpecs(value: unknown): boolean {
+  const id = String(value || '').trim().toLowerCase()
+  return id === KLING_PREVIEW || id === GEMINI_OMNI || id === 'sdj-2.6' || id === 'sdj-2.6-flash'
+}
 export const H3_VIDEO_MODELS = ['MiniMax-H3'] as const
 
 export function isSdjVideoModel(value: unknown): boolean {
@@ -418,6 +436,82 @@ export const BUILTIN_VIDEO_SPECS: Record<string, VideoModelSpec> = {
     max_reference_audios: 5,
     max_total_references: 20,
     billing: 'per_request',
+  },
+  'sdj-2.6-flash': {
+    label: 'SDJ 2.6 Flash',
+    resolutions: ['720p', '1080p'],
+    ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+    min_seconds: 4,
+    max_seconds: 30,
+    default_seconds: 5,
+    modes: ['generate', 'reference', 'edit', 'extend'],
+    supports_reference_images: true,
+    max_reference_images: 10,
+    supports_reference_videos: true,
+    max_reference_videos: 5,
+    supports_reference_audios: true,
+    max_reference_audios: 5,
+    max_total_references: 20,
+    supports_last_frame: true,
+    supports_seed: false,
+    billing: 'per_second',
+  },
+  'sdj-2.6': {
+    label: 'SDJ 2.6',
+    resolutions: ['720p', '1080p', '4k'],
+    ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+    min_seconds: 4,
+    max_seconds: 30,
+    default_seconds: 5,
+    modes: ['generate'],
+    supports_reference_images: true,
+    max_reference_images: 30,
+    supports_reference_videos: true,
+    max_reference_videos: 10,
+    supports_reference_audios: true,
+    max_reference_audios: 10,
+    max_total_references: 50,
+    supports_last_frame: true,
+    supports_seed: false,
+    billing: 'per_second',
+  },
+  'kling-4.5-preview': {
+    label: 'Kling 4.5 Preview',
+    resolutions: ['1080p', '480p'],
+    ratios: ['16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
+    min_seconds: 4,
+    max_seconds: 45,
+    default_seconds: 5,
+    modes: ['generate'],
+    supports_reference_images: false,
+    max_reference_images: 0,
+    supports_reference_videos: false,
+    max_reference_videos: 0,
+    supports_reference_audios: false,
+    max_reference_audios: 0,
+    max_total_references: 0,
+    supports_last_frame: true,
+    supports_seed: false,
+    billing: 'per_second',
+  },
+  'gemini-omni-1.2-flash': {
+    label: 'Gemini Omni 1.2 Flash',
+    resolutions: ['720p', '360p', '1080p', '4k'],
+    ratios: ['16:9', '9:16'],
+    min_seconds: 3,
+    max_seconds: 15,
+    default_seconds: 5,
+    modes: ['generate'],
+    supports_reference_images: true,
+    max_reference_images: 7,
+    supports_reference_videos: false,
+    max_reference_videos: 0,
+    supports_reference_audios: false,
+    max_reference_audios: 0,
+    max_total_references: 7,
+    supports_last_frame: false,
+    supports_seed: false,
+    billing: 'per_second',
   },
   'sdj-2.0': {
     label: 'SDJ 2.0',
