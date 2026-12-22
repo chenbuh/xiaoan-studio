@@ -756,6 +756,21 @@ class TaskCenterHttpTests(unittest.TestCase):
         self.assertEqual(self.ws.jobs.gate.limits(), {
             "max_total": 4, "max_per_model": 2, "max_per_connection": 2,
         })
+        # Admin can now raise its own global / per-model / per-connection caps via settings API.
+        status, updated = self.client.post_json("/api/admin/settings", {
+            "max_job_concurrency": 12,
+            "max_model_concurrency": 10,
+            "max_connection_concurrency": 10,
+        })
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["max_job_concurrency"], 12)
+        self.assertEqual(self.ws.jobs.gate.limits(), {
+            "max_total": 12, "max_per_model": 10, "max_per_connection": 10,
+        })
+        # Ordinary user's concurrency limit stays independent.
+        self.assertEqual(first[0].get_json("/api/jobs/center")[1]["concurrency"]["limits"], {
+            "max_total": 10, "max_per_model": 10, "max_per_connection": 10,
+        })
 
     def test_retry_shares_account_limit(self) -> None:
         client, ws = self._ordinary_user()

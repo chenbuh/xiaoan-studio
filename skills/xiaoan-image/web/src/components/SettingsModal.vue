@@ -120,7 +120,7 @@
                 }"
                 @click="$emit('update-form', { model_scope: opt.value })"
               >{{ opt.label }}</button>
-              <small style="color: var(--st-text-3)">决定这个密钥出现在「图片」还是「视频」页的模型下拉</small>
+              <small style="color: var(--st-text-3)">决定这个密钥出现在「图片 / 视频 / 语音 / 对话」页的模型下拉</small>
             </div>
 
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--st-text-3)">
@@ -423,7 +423,7 @@ const hasSyncedAny = computed(() => (
 // 真实接口分组（刷新模型时探测并落库），用于回显并说明模型下拉的分组来源
 const groupList = computed<string[]>(() => (props.detectedGroups || []).filter(Boolean))
 
-// 密钥用途：auto / 仅图像 / 仅视频 / 图像+视频
+// 密钥用途：auto / 仅图像 / 仅视频 / 仅语音 / 仅对话 / 图像+视频 / 全部
 const scopeOptions = computed<ReadonlyArray<{ value: string; label: string }>>(() => (
   props.modelScopeOptions && props.modelScopeOptions.length
     ? props.modelScopeOptions
@@ -431,7 +431,10 @@ const scopeOptions = computed<ReadonlyArray<{ value: string; label: string }>>((
         { value: 'auto', label: '自动' },
         { value: 'image', label: '仅图像' },
         { value: 'video', label: '仅视频' },
-        { value: 'all', label: '图像 + 视频' },
+        { value: 'audio', label: '仅语音' },
+        { value: 'chat', label: '仅对话' },
+        { value: 'image_video', label: '图像 + 视频' },
+        { value: 'all', label: '全部用途' },
       ]
 ))
 const currentScope = computed(() => String(

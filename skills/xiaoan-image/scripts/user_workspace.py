@@ -271,13 +271,13 @@ class EncryptedUserSettings:
 
     @staticmethod
     def _model_scope(value: object) -> str | None:
-        """密钥用途：auto（按已同步模型推断）/ image / video / all。"""
+        """密钥用途：auto（按已同步模型推断）/ image / video / audio / chat / image_video / all。"""
         if value is None:
             return None
         scope = clean(value).lower()
         if not scope:
             return None
-        return scope if scope in {"auto", "image", "video", "all"} else "auto"
+        return scope if scope in {"auto", "image", "video", "audio", "chat", "image_video", "all"} else "auto"
 
     def create(self, payload: dict[str, Any], request_headers: dict[str, str] | None = None) -> dict[str, Any]:
         require_connection_address(payload, DEFAULT_BASE_URL)
@@ -607,11 +607,12 @@ class UserWorkspaceManager:
     def refresh_user_limits(self) -> None:
         with self._lock:
             workspaces = list(self._workspaces.values())
+        sys_cfg = self.db.get_system_settings()
         for ws in workspaces:
             with ws.storage_lock:
                 user = self.db.get_user_by_id(ws.user_id)
-                if user and user.get("role") != "admin":
-                    ws.apply_job_limits(user, self.db.get_system_settings())
+                if user:
+                    ws.apply_job_limits(user, sys_cfg)
 
     def for_user(self, user_id: str) -> UserWorkspace:
         with self._lock:

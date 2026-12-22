@@ -970,6 +970,24 @@ class OAuthAndProfileE2ETests(unittest.TestCase):
                 break
         self.assertTrue(got_429)
 
+    def test_oauth_link_cookie_survives_malformed_sibling_cookie(self) -> None:
+        self._configure_linking()
+        browser = _BrowserSession()
+        loc = self._run_oauth_flow(browser, "101")[1]
+        self.assertEqual(loc, "/#/agent?oauth_link=1")
+        ticket = next(c.value for c in browser.jar if c.name == "xiaoan_oauth_link")
+        req = urllib.request.Request(
+            f"{self.studio_url}/api/auth/status",
+            headers={
+                "User-Agent": "Mozilla/5.0",
+                "Cookie": f"bad[cookie]=ascii; xiaoan_oauth_link={ticket}",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        self.assertIsNotNone(data.get("oauth_pending"))
+        self.assertNotIn("oauth_link_error", data)
+
 
 if __name__ == "__main__":
     unittest.main()

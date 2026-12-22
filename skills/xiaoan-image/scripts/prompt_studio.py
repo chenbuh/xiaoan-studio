@@ -27,7 +27,6 @@ import zipfile
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from http import HTTPStatus
-from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
@@ -79,6 +78,7 @@ import sdj_video
 import seedream
 import team_store
 import workflow_store
+import xiaoan_tts
 from ephemeral_refs import (
     EphemeralRefStore,
     decode_data_url_image,
@@ -5659,17 +5659,18 @@ class Handler(BaseHTTPRequestHandler):
             return True
         return False
 
-    def _session_token_from_cookie(self) -> str:
+    def _read_cookie(self, name: str) -> str:
         raw_cookie = self.headers.get("Cookie", "")
         if not raw_cookie:
             return ""
-        jar = SimpleCookie()
-        try:
-            jar.load(raw_cookie)
-        except Exception:
-            return ""
-        morsel = jar.get("xiaoan_session")
-        return morsel.value if morsel else ""
+        for part in raw_cookie.split(";"):
+            k, sep, v = part.strip().partition("=")
+            if sep and k.strip() == name:
+                return v.strip().strip('"')
+        return ""
+
+    def _session_token_from_cookie(self) -> str:
+        return self._read_cookie("xiaoan_session")
 
     def _session_cookie_header(self, token: str, *, clear: bool = False) -> str:
         secure = "; Secure" if self._is_https_request() else ""
@@ -5678,13 +5679,7 @@ class Handler(BaseHTTPRequestHandler):
         return f"xiaoan_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={AuthDB.SESSION_TTL_SECONDS}{secure}"
 
     def _oauth_link_ticket(self) -> str:
-        jar = SimpleCookie()
-        try:
-            jar.load(self.headers.get("Cookie", ""))
-        except Exception:
-            return ""
-        cookie = jar.get("xiaoan_oauth_link")
-        return cookie.value if cookie else ""
+        return self._read_cookie("xiaoan_oauth_link")
 
     def _oauth_link_cookie(self, ticket: str = "") -> str:
         secure = "; Secure" if self._is_https_request() else ""
@@ -5692,16 +5687,7 @@ class Handler(BaseHTTPRequestHandler):
         return f"xiaoan_oauth_link={ticket}; Path=/api/auth/; HttpOnly; SameSite=Lax; Max-Age={ttl}{secure}"
 
     def _oauth_state_cookie_from_headers(self) -> str:
-        raw_cookie = self.headers.get("Cookie", "")
-        if not raw_cookie:
-            return ""
-        jar = SimpleCookie()
-        try:
-            jar.load(raw_cookie)
-        except Exception:
-            return ""
-        morsel = jar.get("xiaoan_oauth_state")
-        return morsel.value if morsel else ""
+        return self._read_cookie("xiaoan_oauth_state")
 
     def _oauth_state_cookie_header(self, raw_state: str, *, clear: bool = False) -> str:
         secure = "; Secure" if self._is_https_request() else ""
@@ -5779,6 +5765,26 @@ class Handler(BaseHTTPRequestHandler):
         if self.server.auth_db is not None and self.server.workspace_manager is not None and session:
             return self.server.workspace_manager.for_user(session["user"]["id"])
         return self.server
+
+    def _audio_store(self, ws: Any) -> xiaoan_tts.AudioJobStore:
+        store = getattr(ws, "_audio_store_instance", None)
+        if store is None:
+            audio_dir = Path(ws.gallery.output_dir) / "audio"
+            store = xiaoan_tts.AudioJobStore(audio_dir)
+            setattr(ws, "_audio_store_instance", store)
+        return store
+
+    def _audio_retention_days(self, session: dict[str, Any] | None) -> int | None:
+        if self.server.auth_db is None or not session:
+            return None
+        user = session.get("user") or {}
+        if user.get("role") == "admin":
+            return None
+        try:
+            days = int(user.get("retention_days") or 2)
+            return days if days > 0 else 2
+        except (TypeError, ValueError):
+            return 2
 
     def _check_origin_for_write(self) -> bool:
         sec_site = clean(self.headers.get("Sec-Fetch-Site")).lower()
@@ -6883,6 +6889,33 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.json_response(report)
                 return
+            if parsed_path.path == "/api/tts/voices":
+                self.json_response(xiaoan_tts.public_catalog())
+                return
+            if parsed_path.path == "/api/tts/jobs":
+                retention_days = self._audio_retention_days(session)
+                self.json_response({"items": self._audio_store(ws).list_jobs(retention_days=retention_days)})
+                return
+            if parsed_path.path == "/api/tts/audio":
+                if db is not None and self._is_enum_locked(session):
+                    self.json_response({"error": "异常枚举请求过于频繁，已被临时限制"}, HTTPStatus.TOO_MANY_REQUESTS); return
+                query = parse_qs(parsed_path.query)
+                audio_id = clean(query.get("id", [""])[0])
+                if not audio_id:
+                    self.send_error(HTTPStatus.BAD_REQUEST, "missing audio id"); return
+                try:
+                    target = self._audio_store(ws).resolve_audio_file(audio_id)
+                except (OSError, ValueError):
+                    if db is not None and self._record_enum_miss(session, client_ip, f"tts-audio:{audio_id[:32]}"):
+                        self.json_response({"error": "异常枚举请求过于频繁，已被临时限制"}, HTTPStatus.TOO_MANY_REQUESTS); return
+                    self.send_error(HTTPStatus.NOT_FOUND, "audio not found"); return
+                try:
+                    self._serve_raw_media_file(target, download=query.get("download", ["0"])[0] == "1")
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                except (OSError, ValueError):
+                    self.send_error(HTTPStatus.NOT_FOUND, "audio not found")
+                return
             self.json_response({"error": "not found"}, 404); return
 
         path = "index.html" if parsed_path.path in {"/", "/index.html"} else parsed_path.path.lstrip("/")
@@ -7059,7 +7092,7 @@ class Handler(BaseHTTPRequestHandler):
                 key_header = self.headers.get("X-Studio-Browser-Keys")
                 refs_header = self.headers.get("X-Studio-Browser-Key-Refs")
                 if key_header is not None or refs_header is not None:
-                    if (path not in ("/api/jobs", "/api/agent/chat", "/api/prompts/assist", "/api/library/unlock", "/api/settings/test")
+                    if (path not in ("/api/jobs", "/api/tts/generate", "/api/agent/chat", "/api/prompts/assist", "/api/library/unlock", "/api/settings/test")
                             and not re.fullmatch(r"/api/agent/sessions/[A-Za-z0-9_-]+/approve", path)):
                         raise ValueError("此操作不接收浏览器密钥")
                     keys = decode_browser_key_map(key_header)
@@ -7216,7 +7249,18 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_response(db.disable_invite(user, clean(payload.get("code")), ip=client_ip)); return
                     if path == "/api/admin/settings":
                         settings = db.update_system_settings(user, payload, ip=client_ip)
-                        if "max_user_concurrency" in payload and self.server.workspace_manager is not None:
+                        if (
+                            any(
+                                k in payload
+                                for k in (
+                                    "max_user_concurrency",
+                                    "max_job_concurrency",
+                                    "max_model_concurrency",
+                                    "max_connection_concurrency",
+                                )
+                            )
+                            and self.server.workspace_manager is not None
+                        ):
                             self.server.workspace_manager.refresh_user_limits()
                         self.json_response(settings); return
                     if path == "/api/admin/cleanup/run":
@@ -7506,6 +7550,38 @@ class Handler(BaseHTTPRequestHandler):
                         self.json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST); return
                     self.json_response(result, HTTPStatus.CREATED if not prompt_id else HTTPStatus.OK)
                     return
+            if path == "/api/tts/generate":
+                try:
+                    tts_payload = xiaoan_tts.build_payload(
+                        model=clean(payload.get("model")),
+                        prompt=payload.get("prompt") if isinstance(payload.get("prompt"), str) else "",
+                        voice_id=payload.get("voice_id", ""),
+                        scenario=clean(payload.get("scenario")),
+                        image_urls=payload.get("image_urls"),
+                        audio_urls=payload.get("audio_urls"),
+                        video_urls=payload.get("video_urls"),
+                    )
+                    conn = ws.settings.resolve(clean(payload.get("connection_id")), target_model=tts_payload["model"])
+                    job = self._audio_store(ws).start_job(
+                        base_url=str(conn["base_url"]),
+                        api_key=str(conn["api_key"]),
+                        payload=tts_payload,
+                        retention_days=self._audio_retention_days(session),
+                    )
+                except ValueError as exc:
+                    self.json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST); return
+                except RuntimeError as exc:
+                    self.json_response({"error": str(exc)}, HTTPStatus.BAD_GATEWAY); return
+                self.json_response(job, HTTPStatus.ACCEPTED)
+                return
+            if path == "/api/tts/jobs/delete":
+                audio_id = clean(payload.get("id"))
+                try:
+                    deleted = self._audio_store(ws).delete_job(audio_id)
+                except ValueError as exc:
+                    self.json_response({"error": str(exc)}, HTTPStatus.BAD_REQUEST); return
+                self.json_response({"ok": deleted})
+                return
             if path == "/api/gallery/upload":
                 self.json_response(
                     ws.gallery.save_uploaded_image(

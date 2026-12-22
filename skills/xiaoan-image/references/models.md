@@ -99,3 +99,20 @@ Gemini 支持 `gemini-3.1-flash-lite-image`、`gemini-nano-banana-2.1`、`gemini
 - **`edit` / `extend` 编辑与续拍规则**：仅 `seedance*` 系列支持，且**必须且只能传入 1 段参考视频**（不可同时混传图片或音频），分辨率自动限制在 `720p` / `480p`。
 - **`last_frame` 尾帧控制**：仅对 `seedance2.0`、`seedance2.5-flash-fixed` 与 `grok-imagine-video-1.5` 开放。
 - **本地文件体积上限**：单张参考图 <= `30 MiB`、单段参考视频 <= `100 MiB`、单段参考音频 <= `20 MiB`，单次请求上传总计 <= `100 MiB`。默认轮询超时上限为 `900` 秒（15 分钟）。
+
+---
+
+## 三、语音合成与全能配音模型 (`scripts/xiaoan_tts.py` / `scripts/generate_audio.py`)
+
+详见 [xiaoan-tts 接口文档](https://docs.22codex.xyz/xiaoan-tts) 与工作台文档 [docs/xiaoan-tts.md](../../../docs/xiaoan-tts.md)。
+
+- **接口流程**：
+  1. 创建任务：`POST /v1/audio/generations`
+  2. 轮询状态：`GET /v1/audio/tasks/{task_id}`（每 3–5 秒）
+  3. 下载音频：外部 `https://` 签名直链（如 Cloudflare R2）原样下载且**不携带 `Authorization` 头**；相对路径 `/v1/audio/tasks/{task_id}/content` 拼接 `{BASE_URL}` 并携带 `Authorization: Bearer <API_KEY>`。
+
+| 模型 ID | 场景 (`scenario`) | 文本限制（Unicode 码点） | 音色 (`voice_id` 字符串) | 参考媒体上限 | 计费口径 |
+| --- | --- | --- | --- | --- | --- |
+| `seed-tts-3.0` | 不可传（禁传） | `1–10,000` | 必填（50 款官方音色） | 严禁传 `image_urls` / `audio_urls` / `video_urls` / `callback_url` | `ceil(字符数 / 1000)` 档 |
+| `seed-audio-1.5` | `text-reading` | `1–300` | 必填 | 不传媒体字段 | 按输出秒数计费 |
+| `seed-audio-1.5` | `omni-dubbing` | `1–10,000` | 可选 | 公网 `image_urls` ≤ 1、`audio_urls` ≤ 6、`video_urls` ≤ 1 | 按输出秒数计费 |

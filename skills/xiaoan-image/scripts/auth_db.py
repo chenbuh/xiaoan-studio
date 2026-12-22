@@ -446,6 +446,16 @@ class AuthDB:
             if not 1 <= val <= 16:
                 raise ValueError("普通用户最大并发数须在 1–16 之间")
             updates["max_user_concurrency"] = val
+        for key, label in (
+            ("max_job_concurrency", "管理员总并发上限"),
+            ("max_model_concurrency", "管理员同模型并发上限"),
+            ("max_connection_concurrency", "管理员同连接并发上限"),
+        ):
+            if key in payload:
+                val = int(payload[key])
+                if not 1 <= val <= 64:
+                    raise ValueError(f"{label}须在 1–64 之间")
+                updates[key] = val
 
         now = now_iso()
         with self._lock, self._connect() as conn:
@@ -1167,7 +1177,7 @@ class AuthDB:
                 )
             if model_scope is not None:
                 scope = clean(model_scope).lower()
-                mscope = scope if scope in {"auto", "image", "video", "all"} else "auto"
+                mscope = scope if scope in {"auto", "image", "video", "audio", "chat", "image_video", "all"} else "auto"
             else:
                 mscope = (
                     existing["model_scope"]

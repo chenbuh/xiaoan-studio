@@ -432,7 +432,21 @@
           <label class="ka-field" style="flex: 1; min-width: 160px">
             <span class="ka-label">普通用户最大生成并发数</span>
             <input v-model.number="settingsForm.max_user_concurrency" type="number" min="1" max="16" class="ka-input" />
-            <small style="color: var(--st-text-3)">每个普通账号独立计算。图片和视频共用名额，排队任务也计入上限。同一模型、同一连接可用满名额。管理员不受此项限制。</small>
+            <small style="color: var(--st-text-3)">每个普通账号独立计算（图片和视频共用，含排队）。同一模型、同一连接可用满名额；管理员使用下方独立并发上限。</small>
+          </label>
+        </div>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap">
+          <label class="ka-field" style="flex: 1; min-width: 160px">
+            <span class="ka-label">管理员总并发上限</span>
+            <input v-model.number="settingsForm.max_job_concurrency" type="number" min="1" max="64" class="ka-input" />
+          </label>
+          <label class="ka-field" style="flex: 1; min-width: 160px">
+            <span class="ka-label">管理员同模型并发上限</span>
+            <input v-model.number="settingsForm.max_model_concurrency" type="number" min="1" max="64" class="ka-input" />
+          </label>
+          <label class="ka-field" style="flex: 1; min-width: 160px">
+            <span class="ka-label">管理员同连接并发上限</span>
+            <input v-model.number="settingsForm.max_connection_concurrency" type="number" min="1" max="64" class="ka-input" />
           </label>
         </div>
         <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px">
@@ -629,6 +643,9 @@ const settingsForm = reactive({
   cleanup_interval_minutes: 60,
   default_storage_quota_mb: 2048,
   max_user_concurrency: 2,
+  max_job_concurrency: 4,
+  max_model_concurrency: 2,
+  max_connection_concurrency: 2,
 })
 
 const cleanupPreview = ref<any>(null)
@@ -1003,6 +1020,9 @@ async function saveSiteSettings() {
         captcha_on_login_failures: settingsForm.captcha_on_login_failures,
         default_storage_quota_mb: settingsForm.default_storage_quota_mb,
         max_user_concurrency: settingsForm.max_user_concurrency,
+        max_job_concurrency: settingsForm.max_job_concurrency,
+        max_model_concurrency: settingsForm.max_model_concurrency,
+        max_connection_concurrency: settingsForm.max_connection_concurrency,
       }),
     })
     emit('notify', 'success', '站点与安全设置已保存')

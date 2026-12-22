@@ -29,9 +29,9 @@ VERSION_PATTERN = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$", re.IGNORECAS
 def current_version() -> str:
     try:
         data = json.loads(PACKAGE_JSON_PATH.read_text(encoding="utf-8"))
-        return str(data.get("version") or "1.0.0").strip()
+        return str(data.get("version") or "1.1.0").strip()
     except (OSError, ValueError):
-        return "1.0.0"
+        return "1.1.0"
 
 
 def _parse_semver(value: str) -> tuple[int, int, int] | None:

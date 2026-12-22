@@ -1713,6 +1713,14 @@
                       class="ka-art-card"
                       :style="img.width && img.height && !isImgLoaded(img.url) ? { aspectRatio: `${img.width} / ${img.height}` } : undefined"
                     >
+                      <span
+                        v-if="retentionLabel(img)"
+                        class="ka-card-retention-badge"
+                        :class="{ 'is-soon': !img.keep_forever && isExpiringSoon(img.expires_at) }"
+                        :title="img.keep_forever ? '永久保留（不会自动删除）' : `到期时间：${img.expires_at ? new Date(img.expires_at).toLocaleString('zh-CN', { hour12: false }) : ''}`"
+                      >
+                        {{ retentionLabel(img) }}
+                      </span>
                       <button
                         type="button"
                         class="ka-card-star-btn"
@@ -2474,6 +2482,13 @@
                 <span v-if="videoJob" class="ka-pill">{{ videoJob.model }}</span>
                 <span class="ka-pill">{{ videoJob ? `${videoJob.resolution || videoForm.resolution} / ${(videoJob.aspect_ratio || (isJsonVideoModel(videoJob.model) ? '服务端默认' : videoForm.aspect_ratio))} / ${videoJob.seconds || videoForm.seconds}s` : `${isSdjVideo ? effectiveSdjResolution : videoForm.resolution} / ${videoForm.aspect_ratio === 'auto' ? '服务端默认' : videoForm.aspect_ratio} / ${videoForm.seconds}s` }}</span>
                 <span v-if="videoJob?.status === 'completed'" class="ka-pill ok">已完成</span>
+                <span
+                  v-if="activeStageVideoAsset && retentionLabel(activeStageVideoAsset)"
+                  class="ka-pill"
+                  :style="!activeStageVideoAsset.keep_forever && isExpiringSoon(activeStageVideoAsset.expires_at) ? 'color: #fbbf24; border-color: rgba(251,191,36,0.4)' : ''"
+                >
+                  {{ retentionLabel(activeStageVideoAsset) }}
+                </span>
                 <span v-if="videoJob?.draft || videoJob?.result?.draft" class="ka-pill">480p 样片</span>
                 <span v-if="(videoJob?.model === 'happywan' || isJsonVideoModel(videoJob?.model) || isH3VideoModel(videoJob?.model)) && videoJob?.result?.usage?.billing_seconds != null" class="ka-pill">计费 {{ videoJob.result.usage.billing_seconds }} 秒</span>
               </div>
@@ -2652,6 +2667,14 @@
                 </div>
                 <div class="ka-video-samples-grid">
                   <article v-for="vid in boardVideoAssets" :key="vid.id" class="ka-art-card" style="margin-bottom: 0; cursor: pointer" @click="openGalleryImage(vid)">
+                    <span
+                      v-if="retentionLabel(vid)"
+                      class="ka-card-retention-badge"
+                      :class="{ 'is-soon': !vid.keep_forever && isExpiringSoon(vid.expires_at) }"
+                      :title="vid.keep_forever ? '永久保留（不会自动删除）' : `到期时间：${vid.expires_at ? new Date(vid.expires_at).toLocaleString('zh-CN', { hour12: false }) : ''}`"
+                    >
+                      {{ retentionLabel(vid) }}
+                    </span>
                     <button
                       type="button"
                       class="ka-card-star-btn"
@@ -2942,6 +2965,15 @@
           @logout="logoutSession"
         />
 
+        <!-- ---------- PAGE 5.6: 语音工作台 ---------- -->
+        <AudioStudio
+          v-else-if="activeView === 'audio'"
+          key="audio"
+          :api="api"
+          :format-retention="formatRetentionCountdown"
+          @notify="(kind, msg) => showToast(kind, msg)"
+        />
+
         <!-- ---------- PAGE 6: 作品归档 (Capsule Media Switcher + Custom Sort Select) ---------- -->
         <section v-else key="gallery" ref="stageScrollEl" class="ka-hub-page">
           <div class="ka-hub-inner">
@@ -3199,13 +3231,20 @@
               <button type="button" class="ka-icon-btn" style="width: 28px; height: 28px; flex-shrink: 0" @click="closeImageViewer"><Icon icon="lucide:x" width="15" height="15" /></button>
             </div>
 
-            <div v-if="selectedImage.author || selectedImage.model || pixelDimensions(selectedImage) || selectedImage.bytes" class="ka-lightbox-meta">
+            <div v-if="selectedImage.author || selectedImage.model || pixelDimensions(selectedImage) || selectedImage.bytes || (imageViewerSource === 'gallery' && retentionLabel(selectedImage))" class="ka-lightbox-meta">
               <span v-if="selectedImage.author" class="ka-pill" style="display: inline-flex; align-items: center; gap: 4px" title="投稿人">
                 <Icon icon="lucide:user" width="11" height="11" />{{ selectedImage.author }}
               </span>
               <span v-if="selectedImage.model" class="ka-pill">{{ selectedImage.model }}</span>
               <span v-if="pixelDimensions(selectedImage)" class="ka-pill">{{ pixelDimensions(selectedImage) }}</span>
               <span v-if="selectedImage.bytes" class="ka-pill">{{ formatBytes(selectedImage.bytes) }}</span>
+              <span
+                v-if="imageViewerSource === 'gallery' && retentionLabel(selectedImage)"
+                class="ka-pill"
+                :style="!selectedImage.keep_forever && isExpiringSoon(selectedImage.expires_at) ? 'color: #fbbf24; border-color: rgba(251,191,36,0.4)' : ''"
+              >
+                {{ retentionLabel(selectedImage) }}
+              </span>
             </div>
 
             <div v-if="selectedImage.prompt" class="ka-lightbox-prompt-field">
@@ -3621,6 +3660,7 @@ import WorkflowStudio from './components/WorkflowStudio.vue'
 
 const AgentInspector = defineAsyncComponent(() => import('./components/AgentInspector.vue'))
 const AdminConsole = defineAsyncComponent(() => import('./components/AdminConsole.vue'))
+const AudioStudio = defineAsyncComponent(() => import('./components/AudioStudio.vue'))
 const CanvasComposerModal = defineAsyncComponent(() => import('./components/CanvasComposerModal.vue'))
 const ProfileView = defineAsyncComponent(() => import('./components/ProfileView.vue'))
 const PromptEditorModal = defineAsyncComponent(() => import('./components/PromptEditorModal.vue'))
@@ -3800,7 +3840,7 @@ type ConnectionProfile = {
   all_models?: string[]
   models_synced_at?: string
   detected_groups?: string[]
-  model_scope?: 'auto' | 'image' | 'video' | 'all'
+  model_scope?: 'auto' | 'image' | 'video' | 'audio' | 'chat' | 'image_video' | 'all'
   m2a_protocol?: boolean
   key_configured: boolean
   key_source: 'environment' | 'secure_storage' | 'session' | 'browser' | 'none'
@@ -3811,7 +3851,7 @@ type ConnectionProfile = {
 }
 
 type SettingsTab = 'connections' | 'storage' | 'account' | 'updates'
-type WorkspaceView = 'agent' | 'create' | 'video' | 'flow' | 'prompts' | 'gallery' | 'admin' | 'profile'
+type WorkspaceView = 'agent' | 'create' | 'video' | 'audio' | 'flow' | 'prompts' | 'gallery' | 'admin' | 'profile'
 type ColorTheme = 'light' | 'dark'
 type ReferenceImage = {
   id: string
@@ -3845,7 +3885,7 @@ const themeStorageKey = 'xiaoan-studio-theme-v2'
 const sidebarStorageKey = 'xiaoan-studio-agent-sidebar-v1'
 const approvalStorageKey = 'xiaoan-studio-agent-approval-v1'
 const activeViewStorageKey = 'xiaoan-studio-active-view-v1'
-const WORKSPACE_VIEWS: readonly WorkspaceView[] = ['agent', 'create', 'video', 'flow', 'prompts', 'gallery', 'admin', 'profile']
+const WORKSPACE_VIEWS: readonly WorkspaceView[] = ['agent', 'create', 'video', 'audio', 'flow', 'prompts', 'gallery', 'admin', 'profile']
 
 // Read callback hints before persistActiveView normalizes the hash.
 const oauthReturn = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.hash.split('?')[1] || window.location.search)
@@ -3979,6 +4019,7 @@ const headerNavOptions = computed<TabOption<WorkspaceView>[]>(() => [
   { value: 'agent', label: 'Agent', icon: 'lucide:sparkles' },
   { value: 'create', label: '图片', icon: 'lucide:image' },
   { value: 'video', label: '视频', icon: 'lucide:clapperboard' },
+  { value: 'audio', label: '语音', icon: 'lucide:mic' },
   { value: 'flow', label: '创作流程', icon: 'lucide:route' },
   { value: 'prompts', label: '提示词模板', icon: 'lucide:book-open' },
   { value: 'gallery', label: '作品归档', icon: 'lucide:layers' },
@@ -3991,6 +4032,7 @@ const mobileNavItems = computed<Array<{ value: WorkspaceView; shortLabel: string
   { value: 'agent', shortLabel: 'Agent', icon: 'lucide:sparkles' },
   { value: 'create', shortLabel: '图片', icon: 'lucide:image' },
   { value: 'video', shortLabel: '视频', icon: 'lucide:clapperboard' },
+  { value: 'audio', shortLabel: '语音', icon: 'lucide:mic' },
   { value: 'flow', shortLabel: '流程', icon: 'lucide:route' },
   { value: 'prompts', shortLabel: '提示词', icon: 'lucide:book-open' },
   { value: 'gallery', shortLabel: '归档', icon: 'lucide:layers' },
@@ -4003,6 +4045,7 @@ const mobileHeaderTitle = computed(() => {
   }
   if (activeView.value === 'create') return '图片创作'
   if (activeView.value === 'video') return '视频创作'
+  if (activeView.value === 'audio') return '语音合成'
   if (activeView.value === 'flow') return '创作流程'
   if (activeView.value === 'prompts') return '提示词模板'
   if (activeView.value === 'admin') return '管理后台'
@@ -4437,8 +4480,8 @@ const connectionForm = reactive({
   name: '',
   api_key: '',
   default_model: DEFAULT_IMAGE_MODEL,
-  // 密钥用途：auto=按已同步模型推断，image/video=只出现在对应页，all=两页都出现
-  model_scope: 'auto' as 'auto' | 'image' | 'video' | 'all',
+  // 密钥用途：auto=按已同步模型推断，image/video/audio/chat=只出现在对应页，image_video=图像+视频，all=全部
+  model_scope: 'auto' as 'auto' | 'image' | 'video' | 'audio' | 'chat' | 'image_video' | 'all',
 })
 const testedModels = ref<string[]>([])
 const testedVideoModels = ref<string[]>([])
@@ -5574,20 +5617,52 @@ function blurHoverDockFocus() {
   }
 }
 
+const copiedPngCache = new Map<string, Blob>()
+const copiedPngInflight = new Map<string, Promise<Blob>>()
+const COPIED_PNG_CACHE_MAX = 6
+
+function getCachedImageAsPngBlob(url: string): Promise<Blob> {
+  const cached = copiedPngCache.get(url)
+  if (cached) {
+    copiedPngCache.delete(url)
+    copiedPngCache.set(url, cached)
+    return Promise.resolve(cached)
+  }
+  const existing = copiedPngInflight.get(url)
+  if (existing) return existing
+  const promise = fetchImageAsPngBlob(url).then((blob) => {
+    copiedPngCache.set(url, blob)
+    if (copiedPngCache.size > COPIED_PNG_CACHE_MAX) {
+      const oldestKey = copiedPngCache.keys().next().value
+      if (oldestKey) copiedPngCache.delete(oldestKey)
+    }
+    return blob
+  }).finally(() => {
+    copiedPngInflight.delete(url)
+  })
+  copiedPngInflight.set(url, promise)
+  return promise
+}
+
 async function copyImageToClipboard(rawUrl: string, fallbackRemoteUrl = ''): Promise<void> {
   blurHoverDockFocus()
   const url = String(rawUrl || '').trim()
   if (!url) return
   const canWriteBinary = typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard?.write === 'function'
   if (canWriteBinary) {
+    const cached = copiedPngCache.get(url)
+    if (!cached) {
+      showToast('info', '正在准备图片并写入剪贴板…')
+    }
+    const pngPromise = getCachedImageAsPngBlob(url)
     try {
-      const item = new ClipboardItem({ 'image/png': fetchImageAsPngBlob(url) })
+      const item = new ClipboardItem({ 'image/png': cached || pngPromise })
       await navigator.clipboard.write([item])
       showToast('success', '已复制图片到剪贴板，可直接 Ctrl+V 粘贴')
       return
     } catch {
       try {
-        const pngBlob = await fetchImageAsPngBlob(url)
+        const pngBlob = cached || (await pngPromise)
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })])
         showToast('success', '已复制图片到剪贴板，可直接 Ctrl+V 粘贴')
         return
@@ -5700,7 +5775,10 @@ const MODEL_SCOPE_OPTIONS = [
   { value: 'auto', label: '自动' },
   { value: 'image', label: '仅图像' },
   { value: 'video', label: '仅视频' },
-  { value: 'all', label: '图像 + 视频' },
+  { value: 'audio', label: '仅语音' },
+  { value: 'chat', label: '仅对话' },
+  { value: 'image_video', label: '图像 + 视频' },
+  { value: 'all', label: '全部用途' },
 ] as const
 
 /**
@@ -5712,7 +5790,8 @@ function connectionSupportsKind(conn: ConnectionProfile, kind: 'image' | 'video'
   const scope = String(conn.model_scope || 'auto')
   if (scope === 'image') return kind === 'image'
   if (scope === 'video') return kind === 'video'
-  if (scope === 'all') return true
+  if (scope === 'audio' || scope === 'chat') return false
+  if (scope === 'image_video' || scope === 'all') return true
   const synced = Boolean(
     conn.models_synced_at || conn.all_models?.length || conn.models?.length || conn.video_models?.length,
   )
@@ -6932,7 +7011,7 @@ function fillConnectionForm(connection: ConnectionProfile | null) {
   connectionForm.name = connection?.name || ''
   connectionForm.api_key = ''
   connectionForm.default_model = connection?.default_model || DEFAULT_IMAGE_MODEL
-  connectionForm.model_scope = (connection?.model_scope || 'auto') as 'auto' | 'image' | 'video' | 'all'
+  connectionForm.model_scope = (connection?.model_scope || 'auto') as typeof connectionForm.model_scope
   clearTestedModels()
 }
 
@@ -6941,7 +7020,7 @@ function updateConnectionForm(change: { name?: string; api_key?: string; model_s
   if (change.model_scope !== undefined) {
     const scope = String(change.model_scope)
     connectionForm.model_scope = (
-      ['auto', 'image', 'video', 'all'].includes(scope) ? scope : 'auto'
+      ['auto', 'image', 'video', 'audio', 'chat', 'image_video', 'all'].includes(scope) ? scope : 'auto'
     ) as typeof connectionForm.model_scope
   }
   if (change.name !== undefined) connectionForm.name = change.name
@@ -10222,10 +10301,24 @@ function formatRetentionCountdown(expiresIso?: string) {
   const diff = Date.parse(expiresIso) - Date.now()
   if (Number.isNaN(diff)) return ''
   if (diff <= 0) return '即将清理'
+  const minutes = Math.floor(diff / 60_000)
   const hours = Math.floor(diff / 3600_000)
   const days = Math.floor(hours / 24)
   if (days >= 1) return `剩 ${days}天${hours % 24}时清理`
-  return `剩 ${Math.max(1, hours)} 时清理`
+  if (hours >= 1) return `剩 ${hours} 时清理`
+  return `剩 ${Math.max(1, minutes)} 分清理`
+}
+
+function isExpiringSoon(expiresIso?: string) {
+  if (!expiresIso) return false
+  const diff = Date.parse(expiresIso) - Date.now()
+  return !Number.isNaN(diff) && diff < 24 * 3600_000
+}
+
+function retentionLabel(item?: { keep_forever?: boolean; expires_at?: string } | null) {
+  if (!item) return ''
+  if (item.keep_forever) return '永久保留'
+  return formatRetentionCountdown(item.expires_at)
 }
 
 async function rawAuthApi(path: string, options: RequestInit = {}) {
