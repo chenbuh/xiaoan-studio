@@ -4,7 +4,6 @@ set -eu
 mkdir -p /etc/nginx/conf.d
 
 cat <<'EOF' > /etc/nginx/conf.d/default.conf
-server_tokens off;
 
 map $http_cf_connecting_ip $xiaoan_real_ip_1 {
     ""      $http_x_real_ip;
