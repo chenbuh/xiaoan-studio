@@ -26,6 +26,7 @@ map $http_user_agent $xiaoan_bad_ua {
 
 limit_req_zone $xiaoan_client_ip zone=xiaoan_auth_limit:10m rate=12r/m;
 limit_req_zone $xiaoan_client_ip zone=xiaoan_api_limit:10m rate=180r/m;
+limit_req_zone $xiaoan_client_ip zone=xiaoan_media_limit:10m rate=600r/m;
 
 server {
     listen 80;
@@ -69,6 +70,23 @@ server {
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 180s;
+    }
+
+    location ~ ^/api/gallery/(?:thumb|image|media)$ {
+        if ($xiaoan_bad_ua) { return 403; }
+        limit_req zone=xiaoan_media_limit burst=120 nodelay;
+        limit_req_status 429;
+        proxy_pass http://127.0.0.1:8766;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $xiaoan_client_ip;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $xiaoan_fwd_proto;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_buffering on;
+        proxy_buffer_size 64k;
+        proxy_buffers 16 64k;
+        proxy_read_timeout 120s;
     }
 
     location ^~ /api/ {

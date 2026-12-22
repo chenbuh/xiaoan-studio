@@ -5927,7 +5927,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Cache-Control", "private, no-store, max-age=0")
                 self.send_header("Vary", "Cookie")
             else:
-                self.send_header("Cache-Control", "private, max-age=3600")
+                self.send_header("Cache-Control", "private, max-age=86400")
             if mime == "image/svg+xml":
                 self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
             if download:
@@ -5952,7 +5952,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "private, max-age=3600")
+        self.send_header("Cache-Control", "private, max-age=86400")
         if self.server.auth_db is not None:
             self.send_header("Vary", "Cookie")
         self.end_headers()
@@ -6064,7 +6064,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "image/webp")
         self.send_header("Content-Length", str(len(payload)))
-        self.send_header("Cache-Control", "private, max-age=300")
+        self.send_header("Cache-Control", "private, max-age=86400")
         self.send_header("Vary", "Cookie")
         self.end_headers()
         try:
