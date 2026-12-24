@@ -126,3 +126,6 @@ server {
     }
 }
 EOF
+
+# The Debian package ships a catch-all site that shadows the application vhost.
+rm -f /etc/nginx/sites-enabled/default
