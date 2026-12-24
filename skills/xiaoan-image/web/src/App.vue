@@ -656,7 +656,7 @@
                     @click="attachAgentAsset(img)"
                     @keydown.enter.prevent="attachAgentAsset(img)"
                   >
-                    <img :src="img.url" :alt="img.name" />
+                    <img :src="thumbSrc(img, 240)" :alt="img.name" loading="lazy" decoding="async" />
                     <button
                       type="button"
                       class="ka-ref-del"
@@ -681,7 +681,7 @@
                   </button>
 
                   <div v-for="a in agentAttachedAssets" :key="a.id" class="ka-ref-tile">
-                    <img :src="a.url" :alt="a.name" />
+                    <img :src="thumbSrc(a, 240)" :alt="a.name" loading="lazy" decoding="async" />
                     <button type="button" class="ka-ref-del" @click="removeAgentAsset(a.id)">
                       <Icon icon="lucide:x" width="10" height="10" />
                     </button>
@@ -1554,16 +1554,17 @@
                       :class="{ 'is-single-hero': stageBatchSlots.length === 1 }"
                       :style="stageBatchSlots.length > 1 ? { aspectRatio: batchCardAspectCss } : undefined"
                     >
-                      <div v-if="!isImgLoaded(slot.image.url)" class="ka-img-shimmer" aria-hidden="true"></div>
+                      <div v-if="!isImgLoaded(thumbSrc(slot.image, stageBatchSlots.length === 1 ? 960 : 720))" class="ka-img-shimmer" aria-hidden="true"></div>
                       <img
                         v-if="slot.image.url"
-                        :src="slot.image.url"
+                        :src="thumbSrc(slot.image, stageBatchSlots.length === 1 ? 960 : 720)"
                         alt=""
                         class="ka-progressive-img"
-                        :class="{ 'is-loaded': isImgLoaded(slot.image.url) }"
+                        :class="{ 'is-loaded': isImgLoaded(thumbSrc(slot.image, stageBatchSlots.length === 1 ? 960 : 720)) }"
                         style="cursor: zoom-in"
-                        @load="markImgLoaded(slot.image.url)"
-                        @error="markImgLoaded(slot.image.url)"
+                        decoding="async"
+                        @load="markImgLoaded(thumbSrc(slot.image, stageBatchSlots.length === 1 ? 960 : 720))"
+                        @error="markImgLoaded(thumbSrc(slot.image, stageBatchSlots.length === 1 ? 960 : 720))"
                         @click="openGeneratedImage(slot.image)"
                       />
                       <template v-if="slot.image.url">
@@ -3296,7 +3297,7 @@
                   :title="`点击单独追加「${refItem.name}」为参考图`"
                   @click="sendAssetToImage({ id: refItem.id, name: refItem.name, url: refItem.url }, { append: true, syncPrompt: false })"
                 >
-                  <img :src="refItem.url" :alt="refItem.name" />
+                  <img :src="thumbSrc(refItem, 240)" :alt="refItem.name" loading="lazy" decoding="async" />
                 </div>
               </div>
             </div>
