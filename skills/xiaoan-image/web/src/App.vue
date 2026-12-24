@@ -3219,7 +3219,29 @@
         <section class="ka-lightbox" role="dialog" aria-modal="true" aria-label="检视作品">
           <div class="ka-lightbox-stage">
             <video v-if="imageViewerSource === 'gallery' && selectedImage.media_type === 'video'" ref="lightboxVideoEl" :src="selectedImage.url" controls autoplay loop></video>
-            <img v-else-if="selectedImage.url" :src="selectedImage.url" :alt="selectedImage.name" referrerpolicy="no-referrer" />
+            <template v-else-if="selectedImage.url">
+              <img
+                v-if="lightboxUsesProgressive && !lightboxFullLoaded"
+                :src="lightboxPreviewUrl"
+                :alt="selectedImage.name"
+                class="ka-lightbox-preview"
+                referrerpolicy="no-referrer"
+              />
+              <img
+                :key="selectedImage.url"
+                :src="selectedImage.url"
+                :alt="selectedImage.name"
+                class="ka-lightbox-full"
+                :class="{ 'is-loading': lightboxUsesProgressive && !lightboxFullLoaded }"
+                referrerpolicy="no-referrer"
+                @load="lightboxFullLoaded = true"
+                @error="lightboxFullLoaded = true"
+              />
+              <span v-if="lightboxUsesProgressive && !lightboxFullLoaded" class="ka-lightbox-loading-pill">
+                <Icon icon="lucide:loader-circle" class="spin" width="12" height="12" />
+                <span>高清原图加载中…</span>
+              </span>
+            </template>
             <div v-else style="display: grid; place-items: center; color: var(--st-text-3); gap: 8px; padding: 32px; text-align: center">
               <Icon :icon="selectedImage.media_type === 'video' ? 'lucide:clapperboard' : 'lucide:sparkles'" width="28" height="28" />
               <span style="font-size: 12.5px">{{ isAdmin && imageViewerSource === 'prompt' ? '暂无封面图，可通过「编辑模板」上传' : '暂无封面图' }}</span>
@@ -4460,7 +4482,19 @@ const galleryMutationBusy = ref(false)
 const galleryArchiveBusy = ref(false)
 
 const selectedImage = ref<GalleryItem | null>(null)
+const lightboxFullLoaded = ref(false)
 const imageViewerSource = ref<'gallery' | 'prompt'>('gallery')
+const lightboxPreviewUrl = computed(() => {
+  const img = selectedImage.value
+  if (!img || img.media_type === 'video' || !img.url) return ''
+  return thumbSrc(img, 960)
+})
+const lightboxUsesProgressive = computed(() => (
+  Boolean(selectedImage.value?.url && lightboxPreviewUrl.value && lightboxPreviewUrl.value !== selectedImage.value.url)
+))
+watch(() => selectedImage.value?.url, () => {
+  lightboxFullLoaded.value = false
+})
 const stageVideoEl = ref<HTMLVideoElement | null>(null)
 const lightboxVideoEl = ref<HTMLVideoElement | null>(null)
 
